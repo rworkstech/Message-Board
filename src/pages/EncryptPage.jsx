@@ -1,5 +1,7 @@
 import { useState } from "react";
+import { Link } from "react-router-dom";
 import { encryptMessage } from "../crypto.js";
+import { saveMessage } from "../api.js";
 
 export default function EncryptPage() {
   const [passphrase, setPassphrase] = useState("");
@@ -8,12 +10,16 @@ export default function EncryptPage() {
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const [copied, setCopied] = useState(false);
+  const [index, setIndex] = useState("");
+  const [saving, setSaving] = useState(false);
+  const [savedIndex, setSavedIndex] = useState("");
 
   async function handleSubmit(e) {
     e.preventDefault();
     setError("");
     setOutput("");
     setCopied(false);
+    setSavedIndex("");
     if (!passphrase) return setError("Please enter a passphrase.");
     setBusy(true);
     try {
@@ -31,6 +37,19 @@ export default function EncryptPage() {
       setCopied(true);
     } catch {
       setError("Could not copy to clipboard. Select the text and copy it manually.");
+    }
+  }
+
+  async function handleSave() {
+    setError("");
+    setSaving(true);
+    try {
+      // Only the encrypted output is sent. The passphrase and plaintext stay here.
+      setSavedIndex(await saveMessage(output, index));
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setSaving(false);
     }
   }
 
@@ -65,6 +84,38 @@ export default function EncryptPage() {
           <button type="button" onClick={handleCopy}>
             {copied ? "Copied!" : "Copy"}
           </button>
+
+          <h3>Save to the message board</h3>
+          {savedIndex ? (
+            <p className="success">
+              Saved with index <code>{savedIndex}</code>.{" "}
+              <Link to={`/lookup/${encodeURIComponent(savedIndex)}`}>Look it up</Link>
+            </p>
+          ) : (
+            <>
+              <label>
+                Index (optional)
+                <input
+                  type="text"
+                  value={index}
+                  onChange={(e) => setIndex(e.target.value)}
+                  maxLength={64}
+                  pattern="[A-Za-z0-9_\-]{1,64}"
+                  placeholder="Leave blank for a random index"
+                  autoComplete="off"
+                  spellCheck={false}
+                />
+                <small className="hint">
+                  Letters, numbers, - and _ only, up to 64 characters. Anyone who knows or guesses
+                  the index can download the cipher text, but they still need the passphrase to read
+                  it. A random index is much harder to guess.
+                </small>
+              </label>
+              <button type="button" onClick={handleSave} disabled={saving}>
+                {saving ? "Saving…" : "Save"}
+              </button>
+            </>
+          )}
         </div>
       )}
     </section>

@@ -145,6 +145,21 @@ pre {
   color: var(--error);
   margin-bottom: 0;
 }
+.success {
+  margin: 0;
+}
+.hint {
+  font-weight: normal;
+  color: var(--muted);
+}
+code {
+  font-family: ui-monospace, Consolas, monospace;
+  padding: 1px 5px;
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  word-break: break-all;
+}
 
 footer {
   margin-top: 24px;
