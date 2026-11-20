@@ -47,6 +47,7 @@ header h1 {
 
 nav {
   display: flex;
+  flex-wrap: wrap;
   gap: 8px;
 }
 nav a {

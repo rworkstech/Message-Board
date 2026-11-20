@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { encryptMessage } from "./crypto.js";
-import { fetchMessage, saveMessage } from "./api.js";
+import { fetchMessage, registerUser, saveMessage, verifyLogin } from "./api.js";
+import { exportPublicKeys, generateKeyPairs, registrationMessage, sign } from "./keys.js";
 
 function mockFetch(status, body) {
   const fn = vi.fn(async () => ({ status, json: async () => body }));
@@ -64,5 +65,50 @@ describe("fetchMessage", () => {
     const fetchFn = mockFetch(200, {});
     await expect(fetchMessage("../etc/passwd")).rejects.toThrow(/Index must be/);
     expect(fetchFn).not.toHaveBeenCalled();
+  });
+});
+
+describe("registerUser", () => {
+  it("sends only the username, the public keys, and the proof, never a private key", async () => {
+    const pairs = await generateKeyPairs();
+    const publicKeys = await exportPublicKeys(pairs);
+    const proof = await sign(
+      pairs.signing.privateKey,
+      registrationMessage("alice", publicKeys.encPublicKey, publicKeys.signPublicKey)
+    );
+    const fetchFn = mockFetch(201, { username: "alice" });
+
+    // Even if a caller passes extra fields, only the four expected ones are sent.
+    await registerUser({ username: "alice", ...publicKeys, proof, privateKey: "oops" });
+
+    const [url, init] = fetchFn.mock.calls[0];
+    expect(url).toBe("/api/users");
+    const sent = JSON.parse(init.body);
+    expect(Object.keys(sent).sort()).toEqual(["encPublicKey", "proof", "signPublicKey", "username"]);
+    expect(init.body).not.toContain("oops");
+
+    for (const key of [pairs.encryption.privateKey, pairs.signing.privateKey]) {
+      const pkcs8 = Buffer.from(await crypto.subtle.exportKey("pkcs8", key)).toString("base64");
+      expect(init.body).not.toContain(pkcs8.slice(-60));
+    }
+  });
+
+  it("reports a taken username", async () => {
+    mockFetch(409, { detail: "That username is already taken." });
+    await expect(registerUser({ username: "alice" })).rejects.toThrow(/already taken/);
+  });
+});
+
+describe("verifyLogin", () => {
+  it("sends only the username, challenge, and signature", async () => {
+    const fetchFn = mockFetch(200, { username: "alice" });
+    await expect(verifyLogin("alice", "Y2g=", "c2ln")).resolves.toBe("alice");
+    const sent = JSON.parse(fetchFn.mock.calls[0][1].body);
+    expect(sent).toEqual({ username: "alice", challenge: "Y2g=", signature: "c2ln" });
+  });
+
+  it("shows the server's error message on failure", async () => {
+    mockFetch(401, { detail: "Login failed. The challenge expired." });
+    await expect(verifyLogin("alice", "a", "b")).rejects.toThrow(/challenge expired/);
   });
 });

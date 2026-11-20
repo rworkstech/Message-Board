@@ -102,3 +102,72 @@ class MessageResponse(BaseModel):
 
 class CreatedResponse(BaseModel):
     index: str
+
+
+# ---------------------------------------------------------------------------
+# Users and login (see user-keys-writeup.md)
+# ---------------------------------------------------------------------------
+
+# Checked on the name as typed (ASCII only, either case), then lowercased, so "Alice" and
+# "alice" are the same user. Checking before lowercasing matters: some non-ASCII characters
+# lowercase to ASCII ones (the Kelvin sign "K" becomes "k").
+USERNAME_INPUT_PATTERN = r"^[A-Za-z][A-Za-z0-9_-]{2,31}$"
+USERNAME_MAX_LEN = 32
+
+# Exact DER sizes of the SubjectPublicKeyInfo that Web Crypto exports.
+RSA_SPKI_BYTES = 422  # RSA 3072, e = 65537
+EC_SPKI_BYTES = 91  # P-256, uncompressed point
+CHALLENGE_BYTES = 32
+SIGNATURE_BYTES = 64  # Web Crypto ECDSA P-256: raw r || s, 32 bytes each
+
+
+def _lowercase(value: str) -> str:
+    return value.lower()
+
+
+Username = Annotated[
+    str,
+    StringConstraints(strict=True, max_length=USERNAME_MAX_LEN, pattern=USERNAME_INPUT_PATTERN),
+    AfterValidator(_lowercase),
+]
+
+
+class RegisterRequest(BaseModel):
+    """Only public keys. A private key in any field is rejected by extra="forbid"
+    and by the exact-length checks."""
+
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+    username: Username
+    encPublicKey: _b64_bytes(RSA_SPKI_BYTES, RSA_SPKI_BYTES)
+    signPublicKey: _b64_bytes(EC_SPKI_BYTES, EC_SPKI_BYTES)
+    # Signature over the registration message with the new private signing key
+    # (proves the user holds the private key for signPublicKey).
+    proof: _b64_bytes(SIGNATURE_BYTES, SIGNATURE_BYTES)
+
+
+class ChallengeRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+    username: Username
+
+
+class ChallengeResponse(BaseModel):
+    challenge: str
+    expiresIn: int
+
+
+class VerifyRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+    username: Username
+    challenge: _b64_bytes(CHALLENGE_BYTES, CHALLENGE_BYTES)
+    signature: _b64_bytes(SIGNATURE_BYTES, SIGNATURE_BYTES)
+
+
+class UserResponse(BaseModel):
+    username: str
+
+
+class MyMessagesResponse(BaseModel):
+    messages: list[MessageResponse]

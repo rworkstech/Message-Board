@@ -21,8 +21,17 @@ docker compose up -d
 ```
 
 The first time the container starts, [server/db/init/01-init.sh](server/db/init/01-init.sh) creates the `messages` table and the
-limited `msgboard_app` role. That script only runs when the data volume is empty. To start over with a
+limited `msgboard_app` role, and [server/db/init/02-users.sh](server/db/init/02-users.sh) creates the `users`, `login_challenges`, and
+`sessions` tables. These scripts only run when the data volume is empty. To start over with a
 fresh database: `docker compose down -v`.
+
+If your database was created before user accounts were added, add the new tables once with:
+
+```bash
+docker compose exec db sh /docker-entrypoint-initdb.d/02-users.sh
+```
+
+In Git Bash, put `MSYS_NO_PATHCONV=1 ` in front of that command, or Git Bash turns the container path into a Windows path.
 
 **3. Start the API server** (in a second terminal):
 
@@ -49,6 +58,14 @@ FastAPI server on port 8000.
 - **Decrypt page** (`/decrypt`): paste the JSON and enter the same passphrase, then click **Decrypt**.
 - **Look up page** (`/lookup`): enter an index to download its encrypted message, then enter the passphrase
   to decrypt it in the browser.
+- **Register page** (`/register`): pick a username and a key file passphrase (at least 15 characters). The
+  browser makes your key pairs, sends only the public keys, and downloads your encrypted key file.
+- **Log in page** (`/login`): choose your key file and enter its passphrase. The browser signs a one-time
+  challenge from the server, then shows **My messages** (`/messages`).
+
+See [user-keys-writeup.md](user-keys-writeup.md) for how users, keys, and login work.
+
+To serve the production build with its Content-Security-Policy header: `pnpm build`, then `pnpm preview`.
 
 > Web Crypto only works in a secure context, so use `localhost` or HTTPS. Opening `index.html` directly from the file system will not work.
 
@@ -68,10 +85,29 @@ What the server accepts:
 - **v** must be `1`, **kdf** must be `"PBKDF2-SHA256"`, **iter** must be between 100,000 and 2,000,000.
 - No other fields. The whole request body must be 100 KB or less.
 
+### Users and login
+
+The server only stores public keys. It never receives a private key or the key file passphrase.
+
+| Method | Path | Body / result |
+| --- | --- | --- |
+| `POST` | `/api/users` | `{username, encPublicKey, signPublicKey, proof}` → `201 {"username": "..."}`. `409` if the username is taken, `422` if malformed or the keys/proof are wrong |
+| `POST` | `/api/login/challenge` | `{username}` → `200 {"challenge": "...", "expiresIn": 60}`. `404` for an unknown user, `429` if 5 challenges are already open |
+| `POST` | `/api/login/verify` | `{username, challenge, signature}` → `200 {"username": "..."}` and sets the `session` cookie, or `401` |
+| `POST` | `/api/logout` | → `204`, ends the session |
+| `GET` | `/api/me` | → `200 {"username": "..."}`, or `401` |
+| `GET` | `/api/me/messages` | → `200 {"messages": []}`, or `401` |
+
+- **username:** 3–32 characters, `A-Z a-z 0-9 _ -`, starting with a letter. Lowercased by the server.
+- **encPublicKey:** Base64 SPKI of an RSA-OAEP 3072-bit key with e = 65537 (422 bytes).
+- **signPublicKey:** Base64 SPKI of an ECDSA P-256 key (91 bytes).
+- **proof / signature:** Base64 of the raw 64-byte ECDSA P-256 / SHA-256 signature from Web Crypto.
+- **challenge:** Base64 of the 32 bytes the server sent.
+
 ## Testing
 
 ```bash
-pnpm test         # front-end tests (crypto + API client)
+pnpm test         # front-end tests (crypto, keys, API client)
 
 cd server
 .venv\Scripts\python -m pytest     # API tests, using an in-memory store (no database needed)
@@ -86,9 +122,18 @@ The tests in [src/crypto.test.js](src/crypto.test.js) check:
 - that malformed input is rejected
 
 The tests in [src/api.test.js](src/api.test.js) check that a save request carries only the encrypted fields, never the
-passphrase or plaintext.
+passphrase or plaintext, and that registration sends only public keys, never a private key.
+
+The tests in [src/keys.test.js](src/keys.test.js) check the key types and sizes, that the key file round-trips and
+loads as non-extractable keys, that a wrong passphrase or a changed username in the key file is rejected,
+and that login and registration signatures can't be swapped.
+
+The tests in [server/tests/test_users.py](server/tests/test_users.py) check registration (username rules, case-insensitive
+uniqueness, key types, the proof signature), login (single-use and expiring challenges, wrong keys,
+signatures over the wrong bytes, DER signatures), the session cookie flags, and the idle and absolute
+session timeouts.
 
 The tests in [server/tests/test_api.py](server/tests/test_api.py) check the server's validation: index rules, Base64 and
 length checks, size limits, no overwriting an existing index, and that errors don't echo input back. To also
 run the round-trip test against the real database, set `TEST_DATABASE_URL` to the same value as
-`DATABASE_URL` before running pytest.
+`DATABASE_URL` before running pytest (this also tests the user, challenge, and session queries).

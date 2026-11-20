@@ -64,3 +64,54 @@ export async function fetchMessage(index) {
   if (res.status === 404) throw new Error("No message found with that index.");
   throw new Error(await readError(res, `Could not look up the message (HTTP ${res.status}).`));
 }
+
+// ---- Users and login (see user-keys-writeup.md) ----
+
+async function postJson(url, body) {
+  return fetch(url, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+  });
+}
+
+/**
+ * Registers a username with its two public keys and a proof signature.
+ * Only these four fields are sent. Private keys are never passed to this function.
+ */
+export async function registerUser({ username, encPublicKey, signPublicKey, proof }) {
+  const res = await postJson("/api/users", { username, encPublicKey, signPublicKey, proof });
+  if (res.status === 201) return (await res.json()).username;
+  if (res.status === 409) throw new Error("That username is already taken. Pick another one.");
+  throw new Error(await readError(res, `Could not create the user (HTTP ${res.status}).`));
+}
+
+/** Asks the server for a one-time login challenge. Resolves to the Base64 challenge. */
+export async function requestChallenge(username) {
+  const res = await postJson("/api/login/challenge", { username });
+  if (res.status === 200) return (await res.json()).challenge;
+  if (res.status === 404) throw new Error("No user with that username.");
+  throw new Error(await readError(res, `Could not start the login (HTTP ${res.status}).`));
+}
+
+/** Sends the signed challenge. On success the server sets an HttpOnly session cookie. */
+export async function verifyLogin(username, challenge, signature) {
+  const res = await postJson("/api/login/verify", { username, challenge, signature });
+  if (res.status === 200) return (await res.json()).username;
+  throw new Error(await readError(res, `Login failed (HTTP ${res.status}).`));
+}
+
+export async function fetchMyMessages() {
+  const res = await fetch("/api/me/messages");
+  if (res.status === 200) return (await res.json()).messages;
+  if (res.status === 401) {
+    const err = new Error("Your session has ended. Please log in again.");
+    err.status = 401;
+    throw err;
+  }
+  throw new Error(await readError(res, `Could not load your messages (HTTP ${res.status}).`));
+}
+
+export async function logout() {
+  await fetch("/api/logout", { method: "POST" });
+}
