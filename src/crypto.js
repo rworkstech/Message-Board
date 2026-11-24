@@ -5,13 +5,29 @@ const VERSION = 1;
 export const KDF_NAME = "PBKDF2-SHA256";
 const PBKDF2_HASH = "SHA-256";
 const ITERATIONS = 600_000; // OWASP recommendation for PBKDF2-SHA-256
-const MAX_ITERATIONS = 2_000_000; // cap on decrypt so a crafted message can't freeze the page
+// Same range the server and database accept (server/app/domain.py). The floor stops a crafted
+// message from getting the page to accept a near-zero work factor; the cap stops one from
+// freezing the page.
+const MIN_ITERATIONS = 100_000;
+const MAX_ITERATIONS = 2_000_000;
 const KEY_LENGTH = 256; // AES-256
 const SALT_BYTES = 16;
 const IV_BYTES = 12; // standard AES-GCM IV size
 
+// One rule for every passphrase that encrypts something: messages and the key file.
+// 15 characters is the NIST SP 800-63B minimum for a password used on its own. Anyone who can
+// download the cipher text can guess passphrases offline, so a short one isn't allowed.
+export const MIN_PASSPHRASE_LENGTH = 15;
+
 const encoder = new TextEncoder();
 const decoder = new TextDecoder();
+
+/** Throws unless the passphrase is a string of at least MIN_PASSPHRASE_LENGTH characters. */
+export function checkPassphrase(passphrase) {
+  if (typeof passphrase !== "string" || [...passphrase].length < MIN_PASSPHRASE_LENGTH) {
+    throw new Error(`The passphrase must be at least ${MIN_PASSPHRASE_LENGTH} characters.`);
+  }
+}
 
 export function toBase64(bytes) {
   let binary = "";
@@ -53,6 +69,8 @@ function gcmParams(iv, aad) {
  * Returns { kdf, iter, salt, iv, ct } with Base64 fields.
  */
 export async function encryptWithPassphrase(passphrase, plaintextBytes, aad) {
+  // Checked here, at the one place everything is encrypted, so no page can skip it.
+  checkPassphrase(passphrase);
   // A fresh random salt and IV every time.
   const salt = crypto.getRandomValues(new Uint8Array(SALT_BYTES));
   const iv = crypto.getRandomValues(new Uint8Array(IV_BYTES));
@@ -78,7 +96,12 @@ export async function encryptWithPassphrase(passphrase, plaintextBytes, aad) {
  */
 export async function decryptWithPassphrase(passphrase, fields, aad, what = "message") {
   if (fields.kdf !== KDF_NAME) throw new Error(`Unsupported KDF: ${fields.kdf}`);
-  if (!Number.isInteger(fields.iter) || fields.iter < 1 || fields.iter > MAX_ITERATIONS) {
+  // Decrypting has no passphrase-length check, so messages saved before the rule still open.
+  if (
+    !Number.isInteger(fields.iter) ||
+    fields.iter < MIN_ITERATIONS ||
+    fields.iter > MAX_ITERATIONS
+  ) {
     throw new Error("Invalid iteration count.");
   }
   if (
@@ -97,6 +120,7 @@ export async function decryptWithPassphrase(passphrase, fields, aad, what = "mes
   } catch {
     throw new Error(`The ${what} contains invalid Base64.`);
   }
+  if (salt.length !== SALT_BYTES) throw new Error("Invalid salt length.");
   if (iv.length !== IV_BYTES) throw new Error("Invalid IV length.");
 
   const key = await deriveKey(passphrase, salt, fields.iter);

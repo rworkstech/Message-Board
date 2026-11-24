@@ -4,8 +4,10 @@ import {
   createKeyFile,
   exportPublicKeys,
   generateKeyPairs,
+  RSA_PARAMS,
   loadKeyFile,
   loginMessage,
+  makeSession,
   normalizeUsername,
   readKeyFileHeader,
   registrationMessage,
@@ -141,6 +143,80 @@ describe("key file", () => {
     expect(() => readKeyFileHeader(editFile({ type: "other" }))).toThrow(/isn't a Message Board/);
     expect(() => readKeyFileHeader(editFile({ v: 2 }))).toThrow(/version/);
   });
+
+  it.each(["Alice", "alice\n", "a", "<img src=x>", "alice\nmsgboard-register-v1"])(
+    "rejects a header username of %j",
+    (username) => {
+      expect(() => readKeyFileHeader(editFile({ username }))).toThrow(/username isn't valid/);
+    }
+  );
+
+  it("won't create a key file for a username that isn't in stored form", async () => {
+    await expect(createKeyFile("Alice", pairs, PASSPHRASE)).rejects.toThrow(/Invalid username/);
+  });
+});
+
+describe("session", () => {
+  let loaded;
+  beforeAll(async () => {
+    loaded = await loadKeyFile(keyFile, PASSPHRASE);
+  });
+
+  it("loadKeyFile returns a frozen session", () => {
+    expect(Object.isFrozen(loaded)).toBe(true);
+    expect(() => {
+      "use strict";
+      loaded.username = "bob";
+    }).toThrow(TypeError);
+    expect(loaded.username).toBe("alice");
+  });
+
+  it("can be rebuilt from valid keys", () => {
+    expect(makeSession({ ...loaded })).toEqual(loaded);
+  });
+
+  it("refuses extractable keys", () => {
+    // The freshly generated pairs are extractable, so they could be copied out by script.
+    expect(() =>
+      makeSession({
+        username: "alice",
+        encryptKey: pairs.encryption.privateKey,
+        signKey: loaded.signKey,
+      })
+    ).toThrow(/non-extractable RSA-OAEP/);
+    expect(() =>
+      makeSession({ username: "alice", encryptKey: loaded.encryptKey, signKey: pairs.signing.privateKey })
+    ).toThrow(/non-extractable ECDSA/);
+  });
+
+  it("refuses public keys and swapped keys", () => {
+    expect(() =>
+      makeSession({ username: "alice", encryptKey: pairs.encryption.publicKey, signKey: loaded.signKey })
+    ).toThrow();
+    expect(() =>
+      makeSession({ username: "alice", encryptKey: loaded.signKey, signKey: loaded.encryptKey })
+    ).toThrow();
+  });
+
+  it("refuses a key that can do more than its one job", async () => {
+    const pkcs8 = await crypto.subtle.exportKey("pkcs8", pairs.encryption.privateKey);
+    const extraUsage = await crypto.subtle.importKey("pkcs8", pkcs8, RSA_PARAMS, false, [
+      "decrypt",
+      "unwrapKey",
+    ]);
+    expect(() => makeSession({ ...loaded, encryptKey: extraUsage })).toThrow(/RSA-OAEP/);
+  });
+
+  it("refuses things that aren't keys", () => {
+    expect(() => makeSession({ ...loaded, signKey: "not a key" })).toThrow(/ECDSA/);
+    expect(() => makeSession({ ...loaded, encryptKey: { type: "private", extractable: false } })).toThrow(
+      /RSA-OAEP/
+    );
+  });
+
+  it.each(["Alice", "", "alice\n", 42])("refuses username %j", (username) => {
+    expect(() => makeSession({ ...loaded, username })).toThrow(/Invalid username/);
+  });
 });
 
 describe("signatures", () => {
@@ -152,6 +228,12 @@ describe("signatures", () => {
   it("sign the labelled message, not just the challenge", () => {
     const text = new TextDecoder().decode(loginMessage("alice", "Q0hBTA=="));
     expect(text).toBe("msgboard-login-v1\nalice\nQ0hBTA==");
+  });
+
+  it("only sign a username in stored form", () => {
+    expect(() => loginMessage("Alice", "x")).toThrow(/Invalid username/);
+    expect(() => loginMessage("alice\nmsgboard-register-v1", "x")).toThrow(/Invalid username/);
+    expect(() => registrationMessage("alice\n", "a", "b")).toThrow(/Invalid username/);
   });
 
   it("can't be reused between registration and login", async () => {

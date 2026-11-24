@@ -1,155 +1,221 @@
 """Request/response shapes and input validation.
 
-The server never decrypts anything, but it still rejects input that is the wrong
-shape, the wrong size, or uses characters it doesn't expect.
+The server never decrypts anything, but it still rejects input that is the wrong shape, the
+wrong size, or uses characters it doesn't expect. Every text field is parsed straight into the
+value the code needs (a domain primitive from domain.py, or the decoded bytes of a Base64
+field), so route handlers never see an unchecked string.
 """
 
 import base64
 import binascii
 import re
-from typing import Annotated, Literal
+from typing import Annotated, Callable, Literal
 
-from pydantic import AfterValidator, BaseModel, ConfigDict, Field, StringConstraints
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    PlainSerializer,
+    PlainValidator,
+    WithJsonSchema,
+)
 
-# ---- Limits (keep in sync with server/db/init/01-init.sh and src/crypto.js) ----
-INDEX_PATTERN = r"^[A-Za-z0-9_-]{1,64}$"
-INDEX_MAX_LEN = 64
-
-SALT_BYTES = 16
-IV_BYTES = 12
-GCM_TAG_BYTES = 16
-CT_MIN_BYTES = GCM_TAG_BYTES  # an empty plaintext still produces the 16-byte tag
-CT_MAX_BYTES = 64 * 1024  # 64 KiB of decoded cipher text
-
-MIN_ITERATIONS = 100_000
-MAX_ITERATIONS = 2_000_000  # same cap the browser enforces on decrypt
+from .domain import (
+    CHALLENGE_BYTES,
+    CT_MAX_BYTES,
+    CT_MIN_BYTES,
+    EC_SPKI_BYTES,
+    INDEX_MAX_LEN,
+    IV_BYTES,
+    KDF_NAME,
+    MAX_ITERATIONS,
+    MESSAGE_VERSION,
+    MIN_ITERATIONS,
+    RSA_SPKI_BYTES,
+    SALT_BYTES,
+    SIGNATURE_BYTES,
+    USERNAME_MAX_LEN,
+    EncryptionPublicKey,
+    MessageIndex,
+    SigningPublicKey,
+    StoredMessage,
+    Username,
+    b64encode,
+)
 
 MAX_BODY_BYTES = 100_000  # whole HTTP request body
+
+
+# ---------------------------------------------------------------------------
+# Field types
+# ---------------------------------------------------------------------------
+
+
+def _field(cls: type, parse: Callable[[str], object], max_length: int, to_json=str):
+    """A field holding a cls value that travels as a JSON string.
+
+    From a request: the value must be a string of at most max_length characters (checked
+    before parsing, so huge input is rejected cheaply), and parse() turns it into a cls.
+    A ValueError from parse() becomes a normal 422 response.
+    From our own code (building a response): a cls value is accepted as it is, because it
+    was checked when it was created.
+    In the response JSON and the API docs: a string, made with to_json().
+    """
+
+    def validate(value):
+        if isinstance(value, cls):
+            return value
+        if not isinstance(value, str):
+            raise ValueError("must be a string")
+        if len(value) > max_length:
+            raise ValueError(f"must be at most {max_length} characters")
+        return parse(value)
+
+    return Annotated[
+        cls,
+        PlainValidator(validate),
+        PlainSerializer(to_json, return_type=str),
+        WithJsonSchema({"type": "string", "maxLength": max_length}),
+    ]
+
+
+# ---- Base64 ----
+
+_B64_RE = re.compile(r"[A-Za-z0-9+/]*={0,2}")
 
 
 def _b64_max_len(n_bytes: int) -> int:
     return 4 * ((n_bytes + 2) // 3)
 
 
-_B64_RE = re.compile(r"^[A-Za-z0-9+/]*={0,2}$")
-
-
-def _strict_b64decode(value: str) -> bytes:
-    if not _B64_RE.fullmatch(value) or len(value) % 4 != 0:
+def _b64decode(text: str, min_bytes: int, max_bytes: int) -> bytes:
+    """Strict standard Base64 (no URL-safe alphabet, no whitespace, correct padding) that
+    decodes to between min_bytes and max_bytes."""
+    if not _B64_RE.fullmatch(text) or len(text) % 4 != 0:
         raise ValueError("must be standard Base64")
     try:
-        return base64.b64decode(value, validate=True)
+        raw = base64.b64decode(text, validate=True)
     except (binascii.Error, ValueError):
         raise ValueError("must be standard Base64") from None
+    if not (min_bytes <= len(raw) <= max_bytes):
+        if min_bytes == max_bytes:
+            raise ValueError(f"must decode to exactly {min_bytes} bytes")
+        raise ValueError(f"must decode to between {min_bytes} and {max_bytes} bytes")
+    return raw
 
 
-def _b64_bytes(min_bytes: int, max_bytes: int):
-    """A Base64 string field whose decoded length must be within [min_bytes, max_bytes]."""
-
-    def check(value: str) -> str:
-        raw = _strict_b64decode(value)
-        if not (min_bytes <= len(raw) <= max_bytes):
-            if min_bytes == max_bytes:
-                raise ValueError(f"must decode to exactly {min_bytes} bytes")
-            raise ValueError(f"must decode to between {min_bytes} and {max_bytes} bytes")
-        return value
-
-    # max_length is checked before decoding, so huge strings are rejected cheaply.
-    return Annotated[
-        str,
-        StringConstraints(strict=True, max_length=_b64_max_len(max_bytes)),
-        AfterValidator(check),
-    ]
+def Base64Bytes(min_bytes: int, max_bytes: int):
+    """Raw bytes that travel as Base64 text, decoding to min_bytes..max_bytes."""
+    return _field(
+        bytes,
+        lambda text: _b64decode(text, min_bytes, max_bytes),
+        _b64_max_len(max_bytes),
+        to_json=b64encode,
+    )
 
 
-MessageIndex = Annotated[str, StringConstraints(strict=True, pattern=INDEX_PATTERN)]
+def _public_key_field(cls, n_bytes: int):
+    """A public key that travels as Base64 SPKI. The key type checks itself (domain.py)."""
+    return _field(
+        cls,
+        lambda text: cls(_b64decode(text, n_bytes, n_bytes)),
+        _b64_max_len(n_bytes),
+        to_json=lambda key: b64encode(key.der),
+    )
+
+
+# ---- Domain primitives ----
+
+# Typed usernames are checked as typed, then lowercased (see Username.from_input).
+UsernameField = _field(Username, Username.from_input, USERNAME_MAX_LEN)
+MessageIndexField = _field(MessageIndex, MessageIndex, INDEX_MAX_LEN)
+EncryptionPublicKeyField = _public_key_field(EncryptionPublicKey, RSA_SPKI_BYTES)
+SigningPublicKeyField = _public_key_field(SigningPublicKey, EC_SPKI_BYTES)
+
+
+# ---------------------------------------------------------------------------
+# Messages
+# ---------------------------------------------------------------------------
 
 
 class EncryptedMessage(BaseModel):
-    """Exactly the JSON produced by encryptMessage() in src/crypto.js."""
+    """Exactly the JSON produced by encryptMessage() in src/crypto.js. salt, iv, and ct are
+    held as raw bytes and sent as Base64."""
 
-    model_config = ConfigDict(extra="forbid", strict=True)
+    model_config = ConfigDict(extra="forbid", strict=True, frozen=True)
 
-    v: Literal[1]
-    kdf: Literal["PBKDF2-SHA256"]
+    v: Literal[MESSAGE_VERSION]
+    kdf: Literal[KDF_NAME]
     iter: int = Field(ge=MIN_ITERATIONS, le=MAX_ITERATIONS)
-    salt: _b64_bytes(SALT_BYTES, SALT_BYTES)
-    iv: _b64_bytes(IV_BYTES, IV_BYTES)
-    ct: _b64_bytes(CT_MIN_BYTES, CT_MAX_BYTES)
+    salt: Base64Bytes(SALT_BYTES, SALT_BYTES)
+    iv: Base64Bytes(IV_BYTES, IV_BYTES)
+    ct: Base64Bytes(CT_MIN_BYTES, CT_MAX_BYTES)
 
-    def salt_bytes(self) -> bytes:
-        return base64.b64decode(self.salt)
+    # The only two ways between the wire format and the stored entity. StoredMessage checks
+    # the same rules itself when it is created, including for every row the store reads.
 
-    def iv_bytes(self) -> bytes:
-        return base64.b64decode(self.iv)
+    def to_stored(self) -> StoredMessage:
+        return StoredMessage(
+            version=self.v,
+            kdf=self.kdf,
+            iterations=self.iter,
+            salt=self.salt,
+            iv=self.iv,
+            ciphertext=self.ct,
+        )
 
-    def ct_bytes(self) -> bytes:
-        return base64.b64decode(self.ct)
+    @classmethod
+    def from_stored(cls, stored: StoredMessage) -> "EncryptedMessage":
+        return cls(
+            v=stored.version,
+            kdf=stored.kdf,
+            iter=stored.iterations,
+            salt=stored.salt,
+            iv=stored.iv,
+            ct=stored.ciphertext,
+        )
 
 
 class CreateMessageRequest(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
 
     # Optional: if missing or null, the server generates a random index.
-    index: MessageIndex | None = None
+    index: MessageIndexField | None = None
     message: EncryptedMessage
 
 
 class MessageResponse(BaseModel):
-    index: str
+    index: MessageIndexField
     message: EncryptedMessage
 
 
 class CreatedResponse(BaseModel):
-    index: str
+    index: MessageIndexField
 
 
 # ---------------------------------------------------------------------------
 # Users and login (see user-keys-writeup.md)
 # ---------------------------------------------------------------------------
 
-# Checked on the name as typed (ASCII only, either case), then lowercased, so "Alice" and
-# "alice" are the same user. Checking before lowercasing matters: some non-ASCII characters
-# lowercase to ASCII ones (the Kelvin sign "K" becomes "k").
-USERNAME_INPUT_PATTERN = r"^[A-Za-z][A-Za-z0-9_-]{2,31}$"
-USERNAME_MAX_LEN = 32
-
-# Exact DER sizes of the SubjectPublicKeyInfo that Web Crypto exports.
-RSA_SPKI_BYTES = 422  # RSA 3072, e = 65537
-EC_SPKI_BYTES = 91  # P-256, uncompressed point
-CHALLENGE_BYTES = 32
-SIGNATURE_BYTES = 64  # Web Crypto ECDSA P-256: raw r || s, 32 bytes each
-
-
-def _lowercase(value: str) -> str:
-    return value.lower()
-
-
-Username = Annotated[
-    str,
-    StringConstraints(strict=True, max_length=USERNAME_MAX_LEN, pattern=USERNAME_INPUT_PATTERN),
-    AfterValidator(_lowercase),
-]
-
 
 class RegisterRequest(BaseModel):
     """Only public keys. A private key in any field is rejected by extra="forbid"
-    and by the exact-length checks."""
+    and by the exact-length and key-type checks."""
 
     model_config = ConfigDict(extra="forbid", strict=True)
 
-    username: Username
-    encPublicKey: _b64_bytes(RSA_SPKI_BYTES, RSA_SPKI_BYTES)
-    signPublicKey: _b64_bytes(EC_SPKI_BYTES, EC_SPKI_BYTES)
+    username: UsernameField
+    encPublicKey: EncryptionPublicKeyField
+    signPublicKey: SigningPublicKeyField
     # Signature over the registration message with the new private signing key
     # (proves the user holds the private key for signPublicKey).
-    proof: _b64_bytes(SIGNATURE_BYTES, SIGNATURE_BYTES)
+    proof: Base64Bytes(SIGNATURE_BYTES, SIGNATURE_BYTES)
 
 
 class ChallengeRequest(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
 
-    username: Username
+    username: UsernameField
 
 
 class ChallengeResponse(BaseModel):
@@ -160,13 +226,13 @@ class ChallengeResponse(BaseModel):
 class VerifyRequest(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
 
-    username: Username
-    challenge: _b64_bytes(CHALLENGE_BYTES, CHALLENGE_BYTES)
-    signature: _b64_bytes(SIGNATURE_BYTES, SIGNATURE_BYTES)
+    username: UsernameField
+    challenge: Base64Bytes(CHALLENGE_BYTES, CHALLENGE_BYTES)
+    signature: Base64Bytes(SIGNATURE_BYTES, SIGNATURE_BYTES)
 
 
 class UserResponse(BaseModel):
-    username: str
+    username: UsernameField
 
 
 class MyMessagesResponse(BaseModel):

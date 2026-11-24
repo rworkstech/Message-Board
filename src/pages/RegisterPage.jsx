@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { Link } from "react-router-dom";
+import { MIN_PASSPHRASE_LENGTH, checkPassphrase } from "../crypto.js";
 import {
-  MIN_PASSPHRASE_LENGTH,
   createKeyFile,
   exportPublicKeys,
   generateKeyPairs,
@@ -30,14 +30,13 @@ export default function RegisterPage() {
     e.preventDefault();
     setError("");
 
+    // Checked up front, before the slow key generation.
     let name;
     try {
       name = normalizeUsername(username);
+      checkPassphrase(passphrase);
     } catch (err) {
       return setError(err.message);
-    }
-    if (passphrase.length < MIN_PASSPHRASE_LENGTH) {
-      return setError(`The passphrase must be at least ${MIN_PASSPHRASE_LENGTH} characters.`);
     }
     if (passphrase !== confirm) return setError("The passphrases don't match.");
 

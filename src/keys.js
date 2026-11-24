@@ -2,10 +2,18 @@
 //
 // Private keys never leave the browser. Only the two SPKI public keys are sent to the server.
 
-import { decryptWithPassphrase, encryptWithPassphrase, fromBase64, toBase64 } from "./crypto.js";
+import {
+  checkPassphrase,
+  decryptWithPassphrase,
+  encryptWithPassphrase,
+  fromBase64,
+  toBase64,
+} from "./crypto.js";
 
 export const USERNAME_INPUT_PATTERN = /^[A-Za-z][A-Za-z0-9_-]{2,31}$/;
-export const MIN_PASSPHRASE_LENGTH = 15;
+// The stored form: what normalizeUsername returns, and what the server and database hold.
+// No "m" flag, so "$" only matches at the very end and "alice\n" is rejected.
+const USERNAME_STORED_PATTERN = /^[a-z][a-z0-9_-]{2,31}$/;
 
 export const RSA_PARAMS = {
   name: "RSA-OAEP",
@@ -40,6 +48,20 @@ export function normalizeUsername(input) {
   return trimmed.toLowerCase();
 }
 
+/** True if username is already in stored form (what normalizeUsername returns). */
+function isStoredUsername(username) {
+  return typeof username === "string" && USERNAME_STORED_PATTERN.test(username);
+}
+
+/**
+ * Throws unless username is in stored form. Used wherever a username goes into signed
+ * bytes, the key file, or the session, so an unchecked value (for example one containing
+ * "\n") can never get there.
+ */
+function requireStoredUsername(username) {
+  if (!isStoredUsername(username)) throw new Error("Invalid username.");
+}
+
 /** Generates the two key pairs. They are extractable only so they can be saved to the key file. */
 export async function generateKeyPairs() {
   const [encryption, signing] = await Promise.all([
@@ -59,10 +81,12 @@ export async function exportPublicKeys(pairs) {
 }
 
 export function registrationMessage(username, encPublicKey, signPublicKey) {
+  requireStoredUsername(username);
   return encoder.encode(`${REGISTER_LABEL}\n${username}\n${encPublicKey}\n${signPublicKey}`);
 }
 
 export function loginMessage(username, challengeB64) {
+  requireStoredUsername(username);
   return encoder.encode(`${LOGIN_LABEL}\n${username}\n${challengeB64}`);
 }
 
@@ -82,9 +106,10 @@ function keyFileAad(username) {
  * (PBKDF2-SHA256 600,000 iterations, AES-256-GCM). Returns a JSON string.
  */
 export async function createKeyFile(username, pairs, passphrase) {
-  if (passphrase.length < MIN_PASSPHRASE_LENGTH) {
-    throw new Error(`The passphrase must be at least ${MIN_PASSPHRASE_LENGTH} characters.`);
-  }
+  requireStoredUsername(username);
+  // encryptWithPassphrase checks this too; checking first means the private keys are never
+  // exported for a passphrase that will be refused.
+  checkPassphrase(passphrase);
   const [enc, sign] = await Promise.all([
     crypto.subtle.exportKey("pkcs8", pairs.encryption.privateKey),
     crypto.subtle.exportKey("pkcs8", pairs.signing.privateKey),
@@ -116,6 +141,7 @@ export function readKeyFileHeader(fileText) {
   if (file?.type !== KEY_FILE_TYPE) throw new Error("That file isn't a Message Board key file.");
   if (file.v !== KEY_FILE_VERSION) throw new Error(`Unsupported key file version: ${file.v}`);
   if (typeof file.username !== "string") throw new Error("The key file has no username.");
+  if (!isStoredUsername(file.username)) throw new Error("The key file's username isn't valid.");
   return file;
 }
 
@@ -149,5 +175,41 @@ export async function loadKeyFile(fileText, passphrase) {
   } catch {
     throw new Error("The key file's private keys couldn't be loaded.");
   }
-  return { username: file.username, encryptKey, signKey };
+  return makeSession({ username: file.username, encryptKey, signKey });
+}
+
+function isPrivateKey(key, algorithmName, usages) {
+  return (
+    key instanceof CryptoKey &&
+    key.type === "private" &&
+    key.extractable === false &&
+    key.algorithm?.name === algorithmName &&
+    key.usages.length === usages.length &&
+    usages.every((u) => key.usages.includes(u))
+  );
+}
+
+/**
+ * The logged-in session entity: { username, encryptKey, signKey }.
+ *
+ * It can only be made in a valid state: a stored-form username and two non-extractable
+ * private keys of exactly the right kind, each allowed to do only its one job. The result
+ * is frozen, so no component can change the username or swap a key afterwards.
+ */
+export function makeSession({ username, encryptKey, signKey }) {
+  requireStoredUsername(username);
+  if (
+    !isPrivateKey(encryptKey, RSA_PARAMS.name, ["decrypt"]) ||
+    encryptKey.algorithm.modulusLength !== RSA_PARAMS.modulusLength ||
+    encryptKey.algorithm.hash?.name !== RSA_PARAMS.hash
+  ) {
+    throw new Error("The session needs a non-extractable RSA-OAEP 3072 private key.");
+  }
+  if (
+    !isPrivateKey(signKey, ECDSA_PARAMS.name, ["sign"]) ||
+    signKey.algorithm.namedCurve !== ECDSA_PARAMS.namedCurve
+  ) {
+    throw new Error("The session needs a non-extractable ECDSA P-256 private key.");
+  }
+  return Object.freeze({ username, encryptKey, signKey });
 }

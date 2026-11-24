@@ -7,8 +7,10 @@ import os
 import pytest
 from fastapi.testclient import TestClient
 
+from helpers import GOOD_MESSAGE
+
+from app.domain import MessageIndex, StoredMessage
 from app.main import app, get_store
-from app.store import StoredMessage
 
 
 def b64(n: int, fill: int = 1) -> str:
@@ -29,17 +31,21 @@ def valid_message(**overrides):
 
 
 class FakeStore:
+    """Behaves like MessageStore, including only accepting domain types."""
+
     def __init__(self):
         self.rows: dict[str, StoredMessage] = {}
 
     def insert(self, index, msg):
-        if index in self.rows:
+        assert isinstance(index, MessageIndex) and isinstance(msg, StoredMessage)
+        if index.value in self.rows:
             return False
-        self.rows[index] = msg
+        self.rows[index.value] = msg
         return True
 
     def get(self, index):
-        return self.rows.get(index)
+        assert isinstance(index, MessageIndex)
+        return self.rows.get(index.value)
 
 
 @pytest.fixture
@@ -248,10 +254,9 @@ def test_real_database_round_trip():
 
     with ConnectionPool(os.environ["TEST_DATABASE_URL"], open=True) as pool:
         store = MessageStore(pool)
-        idx = "test-" + secrets.token_hex(8)
-        row = StoredMessage(1, "PBKDF2-SHA256", 600_000, b"\x01" * 16, b"\x02" * 12, b"\x03" * 32)
+        idx = MessageIndex("test-" + secrets.token_hex(8))
+        row = StoredMessage(**GOOD_MESSAGE)
         assert store.insert(idx, row) is True
         assert store.insert(idx, row) is False  # no overwrite
         assert store.get(idx) == row
-        assert store.get("quote'; DROP TABLE messages;--") is None
-        assert store.get(idx) == row  # table still there
+        # An injection-shaped string can't even become a MessageIndex (see test_domain.py).

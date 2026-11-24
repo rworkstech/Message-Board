@@ -1,7 +1,12 @@
 import { beforeAll, describe, expect, it } from "vitest";
-import { decryptMessage, encryptMessage } from "./crypto.js";
+import {
+  MIN_PASSPHRASE_LENGTH,
+  checkPassphrase,
+  decryptMessage,
+  encryptMessage,
+} from "./crypto.js";
 
-const PASSPHRASE = "test123";
+const PASSPHRASE = "test123 is long enough";
 const PLAINTEXT = "Hello world";
 
 // Flip one bit in a Base64 field, so the change always affects real bytes.
@@ -48,6 +53,23 @@ describe("encryptMessage output format", () => {
   });
 });
 
+describe("passphrase rule", () => {
+  const TOO_SHORT = new RegExp(`at least ${MIN_PASSPHRASE_LENGTH}`);
+
+  it.each(["", "a", "fourteen chars", undefined])("refuses to encrypt with %j", async (bad) => {
+    await expect(encryptMessage(bad, PLAINTEXT)).rejects.toThrow(TOO_SHORT);
+  });
+
+  it("counts characters, not UTF-16 units", () => {
+    expect(() => checkPassphrase("🔐".repeat(14))).toThrow(TOO_SHORT);
+    expect(() => checkPassphrase("🔐".repeat(15))).not.toThrow();
+  });
+
+  it("accepts exactly 15 characters", () => {
+    expect(() => checkPassphrase("x".repeat(MIN_PASSPHRASE_LENGTH))).not.toThrow();
+  });
+});
+
 describe("round trip", () => {
   it("decrypts back to the original plaintext", async () => {
     const message = await encryptMessage(PASSPHRASE, PLAINTEXT);
@@ -83,7 +105,9 @@ describe("authentication failures", () => {
   });
 
   it("rejects a wrong passphrase", async () => {
-    await expect(decryptMessage("test124", message)).rejects.toThrow(DECRYPT_FAILED);
+    await expect(decryptMessage("test124 is long enough", message)).rejects.toThrow(
+      DECRYPT_FAILED
+    );
   });
 
   it("rejects tampered ciphertext", async () => {
@@ -121,7 +145,8 @@ describe("malformed input", () => {
     ).rejects.toThrow(/Unsupported KDF/);
   });
 
-  it.each([999999999, 0, -1, 1.5, "600000"])("rejects iteration count %j", async (iter) => {
+  // 1 and 99,999 are below the floor the server and database also enforce.
+  it.each([999999999, 2_000_001, 99_999, 1, 0, -1, 1.5, "600000"])("rejects iteration count %j", async (iter) => {
     await expect(decryptMessage(PASSPHRASE, withFields(message, { iter }))).rejects.toThrow(
       /Invalid iteration count/
     );
@@ -136,6 +161,13 @@ describe("malformed input", () => {
   it("rejects invalid Base64", async () => {
     await expect(decryptMessage(PASSPHRASE, withFields(message, { iv: "!!!not base64!!!" }))).rejects.toThrow(
       /invalid Base64/
+    );
+  });
+
+  it("rejects a salt of the wrong length", async () => {
+    const shortSalt = Buffer.alloc(4).toString("base64");
+    await expect(decryptMessage(PASSPHRASE, withFields(message, { salt: shortSalt }))).rejects.toThrow(
+      /Invalid salt length/
     );
   });
 

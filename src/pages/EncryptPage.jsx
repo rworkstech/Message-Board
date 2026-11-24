@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { Link } from "react-router-dom";
-import { encryptMessage } from "../crypto.js";
+import { MIN_PASSPHRASE_LENGTH, encryptMessage } from "../crypto.js";
 import { saveMessage } from "../api.js";
 
 export default function EncryptPage() {
@@ -20,9 +20,9 @@ export default function EncryptPage() {
     setOutput("");
     setCopied(false);
     setSavedIndex("");
-    if (!passphrase) return setError("Please enter a passphrase.");
     setBusy(true);
     try {
+      // Throws straight away for a passphrase under MIN_PASSPHRASE_LENGTH (crypto.js).
       setOutput(await encryptMessage(passphrase, plaintext));
     } catch (err) {
       setError(err.message);
@@ -65,6 +65,10 @@ export default function EncryptPage() {
             onChange={(e) => setPassphrase(e.target.value)}
             autoComplete="new-password"
           />
+          <small className="hint">
+            At least {MIN_PASSPHRASE_LENGTH} characters. Anyone who finds a saved message can try
+            to guess its passphrase offline, so a few random words work well.
+          </small>
         </label>
         <label>
           Plaintext

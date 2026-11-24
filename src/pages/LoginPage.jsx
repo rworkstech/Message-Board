@@ -9,7 +9,7 @@ const MAX_KEY_FILE_BYTES = 20_000; // a real key file is about 4 KB
 export default function LoginPage() {
   const navigate = useNavigate();
   const location = useLocation();
-  const { setSession } = useSession();
+  const { login } = useSession();
 
   const [username, setUsername] = useState("");
   const [fileText, setFileText] = useState("");
@@ -61,7 +61,7 @@ export default function LoginPage() {
       // Only the username, the challenge, and the signature are sent.
       await verifyLogin(name, challenge, signature);
 
-      setSession(keys);
+      login(keys);
       setPassphrase("");
       navigate("/messages");
     } catch (err) {

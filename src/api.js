@@ -3,6 +3,20 @@
 
 export const INDEX_PATTERN = /^[A-Za-z0-9_-]{1,64}$/;
 
+function checkIndex(index) {
+  if (!INDEX_PATTERN.test(index)) {
+    throw new Error("Index must be 1–64 characters: letters, numbers, - or _.");
+  }
+}
+
+async function postJson(url, body) {
+  return fetch(url, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+  });
+}
+
 async function readError(res, fallback) {
   try {
     const body = await res.json();
@@ -29,15 +43,9 @@ export async function saveMessage(encryptedJson, index = "") {
     ct: parsed.ct,
   };
   const trimmed = index.trim();
-  if (trimmed && !INDEX_PATTERN.test(trimmed)) {
-    throw new Error("Index must be 1–64 characters: letters, numbers, - or _.");
-  }
+  if (trimmed) checkIndex(trimmed);
 
-  const res = await fetch("/api/messages", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ index: trimmed || null, message }),
-  });
+  const res = await postJson("/api/messages", { index: trimmed || null, message });
 
   if (res.status === 201) return (await res.json()).index;
   if (res.status === 409) throw new Error("That index is already taken. Pick another one.");
@@ -52,9 +60,7 @@ export async function saveMessage(encryptedJson, index = "") {
  */
 export async function fetchMessage(index) {
   const trimmed = index.trim();
-  if (!INDEX_PATTERN.test(trimmed)) {
-    throw new Error("Index must be 1–64 characters: letters, numbers, - or _.");
-  }
+  checkIndex(trimmed);
 
   const res = await fetch(`/api/messages/${encodeURIComponent(trimmed)}`);
   if (res.status === 200) {
@@ -66,14 +72,6 @@ export async function fetchMessage(index) {
 }
 
 // ---- Users and login (see user-keys-writeup.md) ----
-
-async function postJson(url, body) {
-  return fetch(url, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(body),
-  });
-}
 
 /**
  * Registers a username with its two public keys and a proof signature.

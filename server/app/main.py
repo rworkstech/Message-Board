@@ -7,8 +7,6 @@ Users log in with key pairs made in the browser. The server stores only the publ
 and never sees a private key (see user-keys-writeup.md).
 """
 
-import base64
-import hashlib
 import os
 import secrets
 from contextlib import asynccontextmanager
@@ -21,18 +19,19 @@ from fastapi.encoders import jsonable_encoder
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from psycopg_pool import ConnectionPool
+from pydantic import AfterValidator
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
-from .keys import (
-    check_encryption_key,
-    check_signing_key,
-    login_message,
-    registration_message,
-    verify_signature,
-)
-from .models import (
+from .domain import (
+    CHALLENGE_BYTES,
     INDEX_MAX_LEN,
-    INDEX_PATTERN,
+    MessageIndex,
+    SessionToken,
+    Username,
+    b64encode,
+)
+from .keys import login_message, registration_message
+from .models import (
     MAX_BODY_BYTES,
     ChallengeRequest,
     ChallengeResponse,
@@ -45,19 +44,17 @@ from .models import (
     UserResponse,
     VerifyRequest,
 )
-from .store import MessageStore, StoredMessage, UserStore
+from .store import MessageStore, UserStore
 
 load_dotenv(FsPath(__file__).resolve().parents[2] / ".env")
 
-GENERATED_INDEX_BYTES = 16  # 128 bits -> 22 URL-safe characters, infeasible to guess
-
 # ---- Login and session settings (see user-keys-writeup.md) ----
-CHALLENGE_BYTES = 32
 CHALLENGE_TTL_SECONDS = 60
 MAX_OPEN_CHALLENGES = 5  # per user, so one name can't be used to fill the table
 SESSION_COOKIE = "session"
-SESSION_TOKEN_BYTES = 32
-SESSION_TOKEN_MAX_LEN = 64  # token_urlsafe(32) is 43 characters
+# Shared by set_cookie and delete_cookie: a browser only deletes a cookie whose attributes
+# match the ones it was set with.
+SESSION_COOKIE_ATTRS = dict(path="/api", secure=True, httponly=True, samesite="strict")
 SESSION_IDLE_SECONDS = 30 * 60
 SESSION_MAX_SECONDS = 8 * 60 * 60
 
@@ -150,20 +147,14 @@ def get_store(request: Request) -> MessageStore:
 
 
 Store = Annotated[MessageStore, Depends(get_store)]
-IndexParam = Annotated[str, Path(pattern=INDEX_PATTERN, max_length=INDEX_MAX_LEN)]
+# The {index} in the URL becomes a MessageIndex, which checks the rule; a bad one is a 422.
+# (FastAPI only allows simple types for path parameters, so this is declared as str.)
+IndexParam = Annotated[str, Path(max_length=INDEX_MAX_LEN), AfterValidator(MessageIndex)]
 
 
 @app.post("/api/messages", status_code=status.HTTP_201_CREATED, response_model=CreatedResponse)
 def create_message(body: CreateMessageRequest, store: Store) -> CreatedResponse:
-    m = body.message
-    stored = StoredMessage(
-        version=m.v,
-        kdf=m.kdf,
-        iterations=m.iter,
-        salt=m.salt_bytes(),
-        iv=m.iv_bytes(),
-        ciphertext=m.ct_bytes(),
-    )
+    stored = body.message.to_stored()
 
     if body.index is not None:
         if not store.insert(body.index, stored):
@@ -173,7 +164,7 @@ def create_message(body: CreateMessageRequest, store: Store) -> CreatedResponse:
     # System-generated index. A collision at 128 bits is practically impossible,
     # but retry anyway rather than overwrite or fail.
     for _ in range(3):
-        index = secrets.token_urlsafe(GENERATED_INDEX_BYTES)
+        index = MessageIndex.generate()
         if store.insert(index, stored):
             return CreatedResponse(index=index)
     raise HTTPException(status.HTTP_500_INTERNAL_SERVER_ERROR, "Could not generate an index.")
@@ -184,17 +175,7 @@ def get_message(index: IndexParam, store: Store) -> MessageResponse:
     stored = store.get(index)
     if stored is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "No message with that index.")
-    return MessageResponse(
-        index=index,
-        message=EncryptedMessage.model_construct(
-            v=stored.version,
-            kdf=stored.kdf,
-            iter=stored.iterations,
-            salt=_b64(stored.salt),
-            iv=_b64(stored.iv),
-            ct=_b64(stored.ciphertext),
-        ),
-    )
+    return MessageResponse(index=index, message=EncryptedMessage.from_stored(stored))
 
 
 # ---------------------------------------------------------------------------
@@ -211,24 +192,19 @@ Users = Annotated[UserStore, Depends(get_user_store)]
 
 @app.post("/api/users", status_code=status.HTTP_201_CREATED, response_model=UserResponse)
 def register(body: RegisterRequest, users: Users) -> UserResponse:
-    enc_key = base64.b64decode(body.encPublicKey)
-    sign_key = base64.b64decode(body.signPublicKey)
-    try:
-        check_encryption_key(enc_key)
-        check_signing_key(sign_key)
-    except ValueError as e:
-        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, str(e)) from None
-
+    # By now the keys are EncryptionPublicKey / SigningPublicKey objects, so their type, size,
+    # curve, and exponent have already been checked (domain.py).
+    #
     # The browser signs the registration with the new private signing key, which shows it
     # really holds the private key for the public key it is registering.
-    proof_data = registration_message(body.username, _b64(enc_key), _b64(sign_key))
-    if not verify_signature(sign_key, base64.b64decode(body.proof), proof_data):
+    proof_data = registration_message(body.username, body.encPublicKey, body.signPublicKey)
+    if not body.signPublicKey.verify(body.proof, proof_data):
         raise HTTPException(
             status.HTTP_422_UNPROCESSABLE_CONTENT,
             "The registration proof was not signed by the signing key.",
         )
 
-    if not users.create_user(body.username, enc_key, sign_key):
+    if not users.create_user(body.username, body.encPublicKey, body.signPublicKey):
         raise HTTPException(status.HTTP_409_CONFLICT, "That username is already taken.")
     return UserResponse(username=body.username)
 
@@ -236,7 +212,7 @@ def register(body: RegisterRequest, users: Users) -> UserResponse:
 @app.post("/api/login/challenge", response_model=ChallengeResponse)
 def login_challenge(body: ChallengeRequest, users: Users) -> ChallengeResponse:
     # Saying "no such user" leaks nothing new: registration already shows which names are taken.
-    if users.get_sign_public_key(body.username) is None:
+    if not users.user_exists(body.username):
         raise HTTPException(status.HTTP_404_NOT_FOUND, "No user with that username.")
     challenge = secrets.token_bytes(CHALLENGE_BYTES)
     if not users.create_challenge(
@@ -246,7 +222,7 @@ def login_challenge(body: ChallengeRequest, users: Users) -> ChallengeResponse:
             status.HTTP_429_TOO_MANY_REQUESTS,
             "Too many login attempts. Wait a minute and try again.",
         )
-    return ChallengeResponse(challenge=_b64(challenge), expiresIn=CHALLENGE_TTL_SECONDS)
+    return ChallengeResponse(challenge=b64encode(challenge), expiresIn=CHALLENGE_TTL_SECONDS)
 
 
 @app.post("/api/login/verify", response_model=UserResponse)
@@ -255,56 +231,47 @@ def login_verify(body: VerifyRequest, users: Users, response: Response) -> UserR
         status.HTTP_401_UNAUTHORIZED,
         "Login failed. The challenge expired or the signature didn't match. Try again.",
     )
-    challenge = base64.b64decode(body.challenge)
-
     # Deleted before the signature is checked, so a challenge can only be tried once.
-    if not users.consume_challenge(body.username, challenge):
+    if not users.consume_challenge(body.username, body.challenge):
         raise failed
     sign_key = users.get_sign_public_key(body.username)
     if sign_key is None:
         raise failed
     # Rebuild the signed bytes from the server's own values, never from a string the client sent.
-    data = login_message(body.username, _b64(challenge))
-    if not verify_signature(sign_key, base64.b64decode(body.signature), data):
+    data = login_message(body.username, body.challenge)
+    if not sign_key.verify(body.signature, data):
         raise failed
 
-    token = secrets.token_urlsafe(SESSION_TOKEN_BYTES)
-    users.create_session(
-        _hash_token(token), body.username, SESSION_IDLE_SECONDS, SESSION_MAX_SECONDS
-    )
+    token = SessionToken.generate()
+    users.create_session(token, body.username, SESSION_IDLE_SECONDS, SESSION_MAX_SECONDS)
     response.set_cookie(
-        SESSION_COOKIE,
-        token,
-        max_age=SESSION_MAX_SECONDS,
-        path="/api",
-        secure=True,
-        httponly=True,
-        samesite="strict",
+        SESSION_COOKIE, token.value, max_age=SESSION_MAX_SECONDS, **SESSION_COOKIE_ATTRS
     )
     return UserResponse(username=body.username)
 
 
 @app.post("/api/logout", status_code=status.HTTP_204_NO_CONTENT)
 def logout(request: Request, users: Users, response: Response) -> None:
-    token = request.cookies.get(SESSION_COOKIE)
-    if token and len(token) <= SESSION_TOKEN_MAX_LEN:
-        users.delete_session(_hash_token(token))
-    response.delete_cookie(
-        SESSION_COOKIE, path="/api", secure=True, httponly=True, samesite="strict"
-    )
+    token = SessionToken.from_cookie(request.cookies.get(SESSION_COOKIE))
+    if token is not None:
+        users.delete_session(token)
+    response.delete_cookie(SESSION_COOKIE, **SESSION_COOKIE_ATTRS)
 
 
-def current_user(request: Request, users: Users) -> str:
-    token = request.cookies.get(SESSION_COOKIE)
-    username = None
-    if token and len(token) <= SESSION_TOKEN_MAX_LEN:
-        username = users.touch_session(_hash_token(token), SESSION_IDLE_SECONDS)
+def current_user(request: Request, users: Users) -> Username:
+    """The logged-in user, from the session cookie.
+
+    This is the only place a request's identity comes from. When Message Passing is added,
+    the sender of a message must come from here, never from a field in the request body.
+    """
+    token = SessionToken.from_cookie(request.cookies.get(SESSION_COOKIE))
+    username = None if token is None else users.touch_session(token, SESSION_IDLE_SECONDS)
     if username is None:
         raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Not logged in.")
     return username
 
 
-CurrentUser = Annotated[str, Depends(current_user)]
+CurrentUser = Annotated[Username, Depends(current_user)]
 
 
 @app.get("/api/me", response_model=UserResponse)
@@ -316,12 +283,3 @@ def me(username: CurrentUser) -> UserResponse:
 def my_messages(username: CurrentUser) -> MyMessagesResponse:
     # Messages aren't linked to users yet, so nobody has any.
     return MyMessagesResponse(messages=[])
-
-
-def _hash_token(token: str) -> bytes:
-    # The token is 256 random bits, so a plain hash is enough (no salt or slow KDF needed).
-    return hashlib.sha256(token.encode()).digest()
-
-
-def _b64(raw: bytes) -> str:
-    return base64.b64encode(raw).decode("ascii")

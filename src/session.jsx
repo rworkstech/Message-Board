@@ -3,14 +3,24 @@
 // The keys are non-extractable CryptoKeys: page scripts can use them but can't read their bytes.
 // They are never written to localStorage, sessionStorage, or IndexedDB, so they are gone when
 // the tab is closed or reloaded, and the user loads the key file again.
+//
+// Components get { session, login, logout } and nothing else. There is no public setter:
+// login() only accepts keys that pass makeSession's checks, and the session it stores is
+// frozen, so no component can put an extractable key or a different username in it.
 
 import { createContext, useCallback, useContext, useMemo, useState } from "react";
 import { logout as apiLogout } from "./api.js";
+import { makeSession } from "./keys.js";
 
 const SessionContext = createContext(null);
 
 export function SessionProvider({ children }) {
-  const [session, setSession] = useState(null); // { username, encryptKey, signKey }
+  const [session, setSession] = useState(null); // frozen { username, encryptKey, signKey }
+
+  // Throws (and changes nothing) if the keys aren't valid session keys.
+  const login = useCallback((keys) => {
+    setSession(makeSession(keys));
+  }, []);
 
   const logout = useCallback(async () => {
     setSession(null);
@@ -21,7 +31,7 @@ export function SessionProvider({ children }) {
     }
   }, []);
 
-  const value = useMemo(() => ({ session, setSession, logout }), [session, logout]);
+  const value = useMemo(() => ({ session, login, logout }), [session, login, logout]);
   return <SessionContext.Provider value={value}>{children}</SessionContext.Provider>;
 }
 

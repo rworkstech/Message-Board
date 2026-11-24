@@ -53,7 +53,7 @@ pnpm dev
 Then open the URL Vite prints (usually http://localhost:5173). Vite forwards `/api` requests to the
 FastAPI server on port 8000.
 
-- **Encrypt page** (`/encrypt`): enter a passphrase and plaintext, then click **Encrypt**. Optionally type an
+- **Encrypt page** (`/encrypt`): enter a passphrase (at least 15 characters) and plaintext, then click **Encrypt**. Optionally type an
   index, then click **Save** to store the encrypted message on the server. Leave the index blank to get a random one.
 - **Decrypt page** (`/decrypt`): paste the JSON and enter the same passphrase, then click **Decrypt**.
 - **Look up page** (`/lookup`): enter an index to download its encrypted message, then enter the passphrase
@@ -119,14 +119,20 @@ The tests in [src/crypto.test.js](src/crypto.test.js) check:
 - that decrypting returns the original plaintext, including Unicode
 - that every message gets a new salt and IV
 - that a wrong passphrase or a tampered message is rejected
-- that malformed input is rejected
+- that malformed input is rejected, including an iteration count or salt length the server wouldn't accept
+- that a passphrase under 15 characters is refused when encrypting
 
 The tests in [src/api.test.js](src/api.test.js) check that a save request carries only the encrypted fields, never the
 passphrase or plaintext, and that registration sends only public keys, never a private key.
 
 The tests in [src/keys.test.js](src/keys.test.js) check the key types and sizes, that the key file round-trips and
 loads as non-extractable keys, that a wrong passphrase or a changed username in the key file is rejected,
-and that login and registration signatures can't be swapped.
+and that login and registration signatures can't be swapped. They also check that the logged-in session
+can only be made from non-extractable private keys of the right kind, and is frozen once made.
+
+The tests in [server/tests/test_domain.py](server/tests/test_domain.py) check the domain primitives in
+[server/app/domain.py](server/app/domain.py) (`Username`, `MessageIndex`, the two public key types, `SessionToken`),
+that a `StoredMessage` can't be created in an invalid state, and that the stores refuse plain strings and bytes.
 
 The tests in [server/tests/test_users.py](server/tests/test_users.py) check registration (username rules, case-insensitive
 uniqueness, key types, the proof signature), login (single-use and expiring challenges, wrong keys,
@@ -136,4 +142,5 @@ session timeouts.
 The tests in [server/tests/test_api.py](server/tests/test_api.py) check the server's validation: index rules, Base64 and
 length checks, size limits, no overwriting an existing index, and that errors don't echo input back. To also
 run the round-trip test against the real database, set `TEST_DATABASE_URL` to the same value as
-`DATABASE_URL` before running pytest (this also tests the user, challenge, and session queries).
+`DATABASE_URL` before running pytest (this also tests the user, challenge, and session queries, including
+that the 5-open-challenges limit holds when 10 requests arrive at once).

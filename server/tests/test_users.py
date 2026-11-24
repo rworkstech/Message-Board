@@ -7,11 +7,12 @@ import hashlib
 import os
 
 import pytest
-from cryptography.hazmat.primitives import hashes, serialization
+from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.asymmetric import ec, rsa
-from cryptography.hazmat.primitives.asymmetric.utils import decode_dss_signature
 from fastapi.testclient import TestClient
+from helpers import RSA_SPKI, raw_sign, spki
 
+from app.domain import EncryptionPublicKey, SessionToken, SigningPublicKey, Username
 from app.keys import login_message, registration_message
 from app.main import (
     CHALLENGE_TTL_SECONDS,
@@ -27,27 +28,11 @@ def b64(raw: bytes) -> str:
     return base64.b64encode(raw).decode()
 
 
-def spki(public_key) -> bytes:
-    return public_key.public_bytes(
-        serialization.Encoding.DER, serialization.PublicFormat.SubjectPublicKeyInfo
-    )
-
-
-def raw_sign(private_key, data: bytes) -> bytes:
-    """Sign like Web Crypto: ECDSA P-256 / SHA-256, returned as raw r || s."""
-    r, s = decode_dss_signature(private_key.sign(data, ec.ECDSA(hashes.SHA256())))
-    return r.to_bytes(32, "big") + s.to_bytes(32, "big")
-
-
-# RSA-3072 generation is slow, so make one key for the whole module.
-RSA_KEY = rsa.generate_private_key(public_exponent=65537, key_size=3072)
-
-
 class User:
     def __init__(self, username: str):
         self.username = username
         self.sign_key = ec.generate_private_key(ec.SECP256R1())
-        self.enc_spki = spki(RSA_KEY.public_key())
+        self.enc_spki = RSA_SPKI
         self.sign_spki = spki(self.sign_key.public_key())
 
     def register_body(self, username=None, **overrides):
@@ -59,7 +44,11 @@ class User:
             "proof": b64(
                 raw_sign(
                     self.sign_key,
-                    registration_message(name, b64(self.enc_spki), b64(self.sign_spki)),
+                    registration_message(
+                        Username(name),
+                        EncryptionPublicKey(self.enc_spki),
+                        SigningPublicKey(self.sign_spki),
+                    ),
                 )
             ),
         }
@@ -67,54 +56,69 @@ class User:
         return body
 
     def sign_challenge(self, challenge_b64: str, username=None) -> str:
-        return b64(raw_sign(self.sign_key, login_message(username or self.username, challenge_b64)))
+        challenge = base64.b64decode(challenge_b64)
+        data = login_message(Username(username or self.username), challenge)
+        return b64(raw_sign(self.sign_key, data))
 
 
 class FakeUserStore:
-    """Behaves like UserStore, with a clock the tests can move forward."""
+    """Behaves like UserStore, with a clock the tests can move forward. Like the real store,
+    it only accepts domain types."""
 
     def __init__(self):
         self.now = 1_000_000.0
-        self.users = {}
+        self.users = {}  # username -> (enc_spki, sign_spki)
         self.challenges = {}  # challenge -> (username, expires_at)
         self.sessions = {}  # token_hash -> [username, idle_expires_at, expires_at]
 
     def create_user(self, username, enc, sign):
-        if username in self.users:
+        assert isinstance(username, Username)
+        assert isinstance(enc, EncryptionPublicKey) and isinstance(sign, SigningPublicKey)
+        if username.value in self.users:
             return False
-        self.users[username] = (enc, sign)
+        self.users[username.value] = (enc.der, sign.der)
         return True
 
+    def user_exists(self, username):
+        assert isinstance(username, Username)
+        return username.value in self.users
+
     def get_sign_public_key(self, username):
-        row = self.users.get(username)
-        return None if row is None else row[1]
+        assert isinstance(username, Username)
+        row = self.users.get(username.value)
+        return None if row is None else SigningPublicKey(row[1])
 
     def create_challenge(self, username, challenge, ttl, max_open):
+        assert isinstance(username, Username)
         self.challenges = {c: v for c, v in self.challenges.items() if v[1] > self.now}
-        if sum(1 for u, _ in self.challenges.values() if u == username) >= max_open:
+        if sum(1 for u, _ in self.challenges.values() if u == username.value) >= max_open:
             return False
-        self.challenges[challenge] = (username, self.now + ttl)
+        self.challenges[challenge] = (username.value, self.now + ttl)
         return True
 
     def consume_challenge(self, username, challenge):
+        assert isinstance(username, Username)
         row = self.challenges.get(challenge)
-        if row is None or row[0] != username:
+        if row is None or row[0] != username.value:
             return False
         del self.challenges[challenge]
         return row[1] > self.now
 
-    def create_session(self, token_hash, username, idle, max_s):
-        self.sessions[token_hash] = [username, self.now + idle, self.now + max_s]
+    def create_session(self, token, username, idle, max_s):
+        assert isinstance(token, SessionToken) and isinstance(username, Username)
+        self.sessions[token.hash()] = [username.value, self.now + idle, self.now + max_s]
 
-    def touch_session(self, token_hash, idle):
-        row = self.sessions.get(token_hash)
+    def touch_session(self, token, idle):
+        assert isinstance(token, SessionToken)
+        row = self.sessions.get(token.hash())
         if row is None or row[1] <= self.now or row[2] <= self.now:
             return None
         row[1] = min(self.now + idle, row[2])
-        return row[0]
+        return Username(row[0])
 
-    def delete_session(self, token_hash):
-        self.sessions.pop(token_hash, None)
+    def delete_session(self, token):
+        assert isinstance(token, SessionToken)
+        self.sessions.pop(token.hash(), None)
 
 
 @pytest.fixture
@@ -363,7 +367,8 @@ def test_registration_proof_cannot_be_used_to_log_in(client, alice):
 def test_der_signature_rejected(client, alice):
     register(client, alice)
     challenge = client.post("/api/login/challenge", json={"username": "alice"}).json()["challenge"]
-    der = alice.sign_key.sign(login_message("alice", challenge), ec.ECDSA(hashes.SHA256()))
+    data = login_message(Username("alice"), base64.b64decode(challenge))
+    der = alice.sign_key.sign(data, ec.ECDSA(hashes.SHA256()))
     body = {"username": "alice", "challenge": challenge, "signature": b64(der)}
     assert client.post("/api/login/verify", json=body).status_code == 422
 
@@ -438,39 +443,46 @@ def test_api_responses_have_csp(client):
 def test_real_database_user_store():
     import secrets
     import time
+    from concurrent.futures import ThreadPoolExecutor
 
     from psycopg_pool import ConnectionPool
 
     from app.store import UserStore
 
-    with ConnectionPool(os.environ["TEST_DATABASE_URL"], open=True) as pool:
+    with ConnectionPool(os.environ["TEST_DATABASE_URL"], max_size=10, open=True) as pool:
         store = UserStore(pool)
         user = User("t" + secrets.token_hex(8))
-        assert store.create_user(user.username, user.enc_spki, user.sign_spki) is True
-        assert store.create_user(user.username, user.enc_spki, user.sign_spki) is False
-        assert store.get_sign_public_key(user.username) == user.sign_spki
+        name = Username(user.username)
+        enc, sign = EncryptionPublicKey(user.enc_spki), SigningPublicKey(user.sign_spki)
+        assert store.create_user(name, enc, sign) is True
+        assert store.create_user(name, enc, sign) is False
+        assert store.user_exists(name) is True
+        assert store.user_exists(Username("someone-else")) is False
+        assert store.get_sign_public_key(name) == sign
 
         # Single use.
         challenge = secrets.token_bytes(32)
-        assert store.create_challenge(user.username, challenge, 60, 5) is True
-        assert store.consume_challenge("someone-else", challenge) is False
-        assert store.consume_challenge(user.username, challenge) is True
-        assert store.consume_challenge(user.username, challenge) is False
+        assert store.create_challenge(name, challenge, 60, 5) is True
+        assert store.consume_challenge(Username("someone-else"), challenge) is False
+        assert store.consume_challenge(name, challenge) is True
+        assert store.consume_challenge(name, challenge) is False
 
         # Expiry.
         short = secrets.token_bytes(32)
-        assert store.create_challenge(user.username, short, 1, 5) is True
+        assert store.create_challenge(name, short, 1, 5) is True
         time.sleep(1.2)
-        assert store.consume_challenge(user.username, short) is False
+        assert store.consume_challenge(name, short) is False
 
-        # Limit on open challenges.
-        for _ in range(5):
-            assert store.create_challenge(user.username, secrets.token_bytes(32), 60, 5)
-        assert store.create_challenge(user.username, secrets.token_bytes(32), 60, 5) is False
+        # Limit on open challenges, even when the requests arrive at the same moment.
+        with ThreadPoolExecutor(max_workers=10) as ex:
+            results = list(
+                ex.map(lambda _: store.create_challenge(name, secrets.token_bytes(32), 60, 5), range(10))
+            )
+        assert results.count(True) == 5
 
         # Sessions.
-        token_hash = secrets.token_bytes(32)
-        store.create_session(token_hash, user.username, 1800, 28800)
-        assert store.touch_session(token_hash, 1800) == user.username
-        store.delete_session(token_hash)
-        assert store.touch_session(token_hash, 1800) is None
+        token = SessionToken.generate()
+        store.create_session(token, name, 1800, 28800)
+        assert store.touch_session(token, 1800) == name
+        store.delete_session(token)
+        assert store.touch_session(token, 1800) is None
