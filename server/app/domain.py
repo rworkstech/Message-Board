@@ -13,6 +13,7 @@ import hashlib
 import re
 import secrets
 from dataclasses import dataclass
+from datetime import datetime
 
 from cryptography.exceptions import InvalidSignature
 from cryptography.hazmat.primitives import hashes
@@ -265,3 +266,110 @@ class StoredMessage:
             require_type(value, bytes, name)
             if not (low <= len(value) <= high):
                 raise ValueError(f"{name} has the wrong length")
+
+
+# ---------------------------------------------------------------------------
+# Direct messages: user to user, end-to-end encrypted (see the message passing write-up)
+# ---------------------------------------------------------------------------
+#
+# The browser encrypts each message with a new AES-256-GCM key, wraps that key with the
+# recipient's RSA-OAEP public key, and signs everything with the sender's ECDSA key. The
+# server stores these fields as they are. It can't unwrap the key or read the message.
+
+DM_VERSION = 1
+MESSAGE_ID_HEX_LEN = 32  # 16 random bytes, made by the sender's browser and signed
+WRAPPED_KEY_BYTES = RSA_KEY_BITS // 8  # RSA-OAEP output is always the modulus size: 384 bytes
+INBOX_LIMIT = 200  # newest messages returned by one inbox request
+
+_MESSAGE_ID = re.compile(r"[0-9a-f]{32}")
+
+
+@dataclass(frozen=True, slots=True)
+class MessageId:
+    """A direct message's id: 32 lowercase hex characters (128 random bits).
+
+    The sender's browser picks it and it is covered by the signature, so the server can't
+    show one signed message twice under different ids. The database refuses a repeat."""
+
+    value: str
+
+    def __post_init__(self):
+        require_type(self.value, str, "message id")
+        if not _MESSAGE_ID.fullmatch(self.value):
+            raise ValueError("message id must be 32 lowercase hex characters")
+
+    def __str__(self) -> str:
+        return self.value
+
+
+@dataclass(frozen=True, slots=True)
+class PublicKeys:
+    """A user's two public keys, as handed to other users."""
+
+    username: Username
+    enc: EncryptionPublicKey
+    sign: SigningPublicKey
+
+    def __post_init__(self):
+        require_type(self.username, Username, "username")
+        require_type(self.enc, EncryptionPublicKey, "enc")
+        require_type(self.sign, SigningPublicKey, "sign")
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class DirectMessage:
+    """One encrypted, signed message from sender to recipient. Checked when created, with the
+    same rules as the API and the database, and built from every row the store reads.
+
+    The sender is always the logged-in user (main.py). No request field can set it."""
+
+    id: MessageId
+    version: int
+    sender: Username
+    recipient: Username
+    wrapped_key: bytes
+    iv: bytes
+    ciphertext: bytes
+    signature: bytes
+
+    def __post_init__(self):
+        require_type(self.id, MessageId, "id")
+        if type(self.version) is not int or self.version != DM_VERSION:
+            raise ValueError(f"version must be {DM_VERSION}")
+        require_type(self.sender, Username, "sender")
+        require_type(self.recipient, Username, "recipient")
+        for name, value, low, high in (
+            ("wrapped_key", self.wrapped_key, WRAPPED_KEY_BYTES, WRAPPED_KEY_BYTES),
+            ("iv", self.iv, IV_BYTES, IV_BYTES),
+            ("ciphertext", self.ciphertext, CT_MIN_BYTES, CT_MAX_BYTES),
+            ("signature", self.signature, SIGNATURE_BYTES, SIGNATURE_BYTES),
+        ):
+            require_type(value, bytes, name)
+            if not (low <= len(value) <= high):
+                raise ValueError(f"{name} has the wrong length")
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class InboxEntry:
+    """What the message list shows: who sent it and when. Nothing about its contents."""
+
+    id: MessageId
+    sender: Username
+    sent_at: datetime
+
+    def __post_init__(self):
+        require_type(self.id, MessageId, "id")
+        require_type(self.sender, Username, "sender")
+        require_type(self.sent_at, datetime, "sent_at")
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class ReceivedMessage:
+    """A direct message as read back from the database, with the server's timestamp."""
+
+    message: DirectMessage
+    sent_at: datetime
+
+    def __post_init__(self):
+        require_type(self.message, DirectMessage, "message")
+        require_type(self.sent_at, datetime, "sent_at")

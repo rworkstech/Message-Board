@@ -6,6 +6,10 @@
   --accent: #2f6fde;
   --border: #d6dae0;
   --error: #c62828;
+  --success: #1e7d46;
+  --accent-soft: color-mix(in srgb, var(--accent) 12%, transparent);
+  --success-soft: color-mix(in srgb, var(--success) 12%, transparent);
+  --error-soft: color-mix(in srgb, var(--error) 10%, transparent);
   font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
   color: var(--text);
   background: var(--bg);
@@ -20,11 +24,16 @@
     --accent: #6c9cff;
     --border: #353a41;
     --error: #ff6b6b;
+    --success: #4cc38a;
   }
 }
 
 body {
   margin: 0;
+}
+
+a {
+  color: var(--accent);
 }
 
 .app {
@@ -56,6 +65,9 @@ nav a {
   color: var(--muted);
   text-decoration: none;
   border: 1px solid transparent;
+}
+nav a:hover {
+  color: var(--text);
 }
 nav a.active {
   color: var(--accent);
@@ -117,9 +129,24 @@ button {
   color: #fff;
   cursor: pointer;
 }
+button:hover:not(:disabled) {
+  filter: brightness(1.08);
+}
 button:disabled {
   opacity: 0.6;
-  cursor: wait;
+  cursor: not-allowed;
+}
+button.secondary {
+  background: transparent;
+  color: var(--accent);
+  border: 1px solid var(--accent);
+}
+button.secondary:hover:not(:disabled) {
+  background: var(--accent-soft);
+}
+button.small {
+  padding: 4px 12px;
+  font-size: 0.9rem;
 }
 
 .result {
@@ -167,4 +194,199 @@ footer {
   color: var(--muted);
   font-size: 0.85rem;
   text-align: center;
+}
+
+/* Logged-in pages: My messages and Send */
+
+.section-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 12px;
+  margin-bottom: 6px;
+}
+.section-head h2,
+.section-head h3 {
+  margin: 0;
+}
+.section-head h3 {
+  font-size: 1rem;
+}
+.section-head.sub {
+  margin-top: 24px;
+}
+.lead {
+  margin: 0 0 16px;
+  color: var(--muted);
+}
+.small {
+  font-size: 0.85rem;
+}
+
+.field {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.inline-field {
+  display: flex;
+  gap: 8px;
+}
+.inline-field input {
+  flex: 1;
+  min-width: 0;
+}
+.inline-field button {
+  align-self: stretch;
+}
+.compose {
+  margin-top: 16px;
+}
+.compose .keybox {
+  margin-top: 0;
+}
+
+.alert {
+  margin: 16px 0 0;
+  padding: 10px 14px;
+  border: 1px solid;
+  border-radius: 8px;
+}
+.alert-success {
+  color: var(--success);
+  border-color: color-mix(in srgb, var(--success) 40%, transparent);
+  background: var(--success-soft);
+}
+.alert-error {
+  color: var(--error);
+  border-color: color-mix(in srgb, var(--error) 40%, transparent);
+  background: var(--error-soft);
+}
+
+.badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 10px;
+  border-radius: 999px;
+  font-size: 0.8rem;
+  font-weight: 600;
+  white-space: nowrap;
+}
+.badge-success {
+  color: var(--success);
+  background: var(--success-soft);
+}
+
+/* A key fingerprint, in its own box. */
+.keybox {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin: 16px 0 0;
+  padding: 12px 14px;
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+}
+.keybox-label {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  font-weight: 600;
+  font-size: 0.9rem;
+}
+.keybox .hint {
+  margin: 0;
+  font-size: 0.85rem;
+}
+/* 16 groups of 4 hex digits. 8 groups take 39 characters and 9 take 44, so 42ch wraps it into
+   two rows of 8, breaking only at the spaces, which makes it easy to read out and compare. */
+.fingerprint {
+  display: block;
+  max-width: 42ch;
+  padding: 0;
+  background: none;
+  border: none;
+  font-size: 0.95rem;
+  line-height: 1.6;
+  word-break: normal;
+  overflow-wrap: normal;
+}
+
+.inbox {
+  list-style: none;
+  margin: 8px 0 0;
+  padding: 0;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  overflow: hidden;
+}
+.inbox li {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+  padding: 10px 14px;
+}
+.inbox li + li {
+  border-top: 1px solid var(--border);
+}
+.inbox li.selected {
+  background: var(--accent-soft);
+  box-shadow: inset 3px 0 0 var(--accent);
+}
+.inbox-from {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+.empty {
+  margin-top: 8px;
+  padding: 20px;
+  text-align: center;
+  color: var(--muted);
+  border: 1px dashed var(--border);
+  border-radius: 8px;
+}
+
+/* An opened message. */
+.message {
+  margin-top: 16px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  overflow: hidden;
+}
+.message-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+  padding: 10px 14px;
+  background: var(--bg);
+  border-bottom: 1px solid var(--border);
+}
+.message-body {
+  padding: 16px 14px;
+  line-height: 1.5;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.message-meta {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 10px 14px;
+  border-top: 1px solid var(--border);
+  color: var(--muted);
+  font-size: 0.85rem;
+}
+.message-meta .fingerprint {
+  font-size: 0.8rem;
+  color: var(--muted);
 }

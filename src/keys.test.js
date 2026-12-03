@@ -109,21 +109,35 @@ describe("key file", () => {
     expect(keys.signKey.extractable).toBe(false);
     expect(keys.encryptKey.extractable).toBe(false);
     expect(keys.signKey.usages).toEqual(["sign"]);
-    expect(keys.encryptKey.usages).toEqual(["decrypt"]);
+    expect(keys.encryptKey.usages).toEqual(["unwrapKey"]);
     await expect(crypto.subtle.exportKey("pkcs8", keys.signKey)).rejects.toThrow();
 
     // The loaded signing key matches the registered public key.
     const msg = loginMessage("alice", "Y2hhbGxlbmdl");
     expect(await verify(pairs.signing.publicKey, await sign(keys.signKey, msg), msg)).toBe(true);
 
-    // The loaded encryption key decrypts what the public key encrypted.
-    const ct = await crypto.subtle.encrypt(
+    // The loaded encryption key unwraps what the public key wrapped.
+    const aes = await crypto.subtle.generateKey({ name: "AES-GCM", length: 256 }, true, ["encrypt"]);
+    const wrapped = await crypto.subtle.wrapKey("raw", aes, pairs.encryption.publicKey, {
+      name: "RSA-OAEP",
+    });
+    const unwrapped = await crypto.subtle.unwrapKey(
+      "raw",
+      wrapped,
+      keys.encryptKey,
       { name: "RSA-OAEP" },
-      pairs.encryption.publicKey,
-      new TextEncoder().encode("hi")
+      { name: "AES-GCM" },
+      false,
+      ["decrypt"]
     );
-    const pt = await crypto.subtle.decrypt({ name: "RSA-OAEP" }, keys.encryptKey, ct);
-    expect(new TextDecoder().decode(pt)).toBe("hi");
+    expect(unwrapped.algorithm).toEqual({ name: "AES-GCM", length: 256 });
+  });
+
+  it("loads an RSA key that can't decrypt data directly, only unwrap keys", async () => {
+    const keys = await loadKeyFile(keyFile, PASSPHRASE);
+    await expect(
+      crypto.subtle.decrypt({ name: "RSA-OAEP" }, keys.encryptKey, new Uint8Array(384))
+    ).rejects.toThrow();
   });
 
   it("rejects the wrong passphrase", async () => {
@@ -205,6 +219,8 @@ describe("session", () => {
       "unwrapKey",
     ]);
     expect(() => makeSession({ ...loaded, encryptKey: extraUsage })).toThrow(/RSA-OAEP/);
+    const decryptOnly = await crypto.subtle.importKey("pkcs8", pkcs8, RSA_PARAMS, false, ["decrypt"]);
+    expect(() => makeSession({ ...loaded, encryptKey: decryptOnly })).toThrow(/RSA-OAEP/);
   });
 
   it("refuses things that aren't keys", () => {

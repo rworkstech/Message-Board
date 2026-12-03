@@ -24,27 +24,36 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from .domain import (
     CHALLENGE_BYTES,
+    INBOX_LIMIT,
     INDEX_MAX_LEN,
+    MESSAGE_ID_HEX_LEN,
+    USERNAME_MAX_LEN,
+    MessageId,
     MessageIndex,
     SessionToken,
     Username,
     b64encode,
 )
-from .keys import login_message, registration_message
+from .keys import direct_message_bytes, login_message, registration_message
 from .models import (
     MAX_BODY_BYTES,
     ChallengeRequest,
     ChallengeResponse,
     CreatedResponse,
     CreateMessageRequest,
+    DirectMessageResponse,
     EncryptedMessage,
+    InboxEntryResponse,
     MessageResponse,
     MyMessagesResponse,
     RegisterRequest,
+    SendDirectMessageRequest,
+    SentResponse,
+    UserKeysResponse,
     UserResponse,
     VerifyRequest,
 )
-from .store import MessageStore, UserStore
+from .store import DirectMessageStore, MessageStore, UserStore
 
 load_dotenv(FsPath(__file__).resolve().parents[2] / ".env")
 
@@ -67,6 +76,7 @@ async def lifespan(app: FastAPI):
     pool = ConnectionPool(database_url, min_size=1, max_size=10, open=True)
     app.state.store = MessageStore(pool)
     app.state.users = UserStore(pool)
+    app.state.direct_messages = DirectMessageStore(pool)
     try:
         yield
     finally:
@@ -261,8 +271,8 @@ def logout(request: Request, users: Users, response: Response) -> None:
 def current_user(request: Request, users: Users) -> Username:
     """The logged-in user, from the session cookie.
 
-    This is the only place a request's identity comes from. When Message Passing is added,
-    the sender of a message must come from here, never from a field in the request body.
+    This is the only place a request's identity comes from. The sender of a direct message
+    comes from here, never from a field in the request body.
     """
     token = SessionToken.from_cookie(request.cookies.get(SESSION_COOKIE))
     username = None if token is None else users.touch_session(token, SESSION_IDLE_SECONDS)
@@ -279,7 +289,77 @@ def me(username: CurrentUser) -> UserResponse:
     return UserResponse(username=username)
 
 
+# ---------------------------------------------------------------------------
+# Direct messages (end-to-end encrypted, user to user)
+# ---------------------------------------------------------------------------
+#
+# The browser does all the cryptography. The server checks the shape of what it is given,
+# checks the sender's signature with the sender's stored key, and stores the cipher text.
+
+
+def get_direct_message_store(request: Request) -> DirectMessageStore:
+    return request.app.state.direct_messages
+
+
+DirectMessages = Annotated[DirectMessageStore, Depends(get_direct_message_store)]
+# Path parameters are parsed into domain primitives; a bad one is a 422.
+UsernameParam = Annotated[
+    str, Path(max_length=USERNAME_MAX_LEN), AfterValidator(Username.from_input)
+]
+MessageIdParam = Annotated[str, Path(max_length=MESSAGE_ID_HEX_LEN), AfterValidator(MessageId)]
+
+
+@app.get("/api/users/{username}/keys", response_model=UserKeysResponse)
+def user_keys(username: UsernameParam, _: CurrentUser, users: Users) -> UserKeysResponse:
+    """A user's public keys. Only logged-in users can look them up, one name at a time, and
+    there is no endpoint that lists every user."""
+    keys = users.get_public_keys(username)
+    if keys is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "No user with that username.")
+    return UserKeysResponse.from_keys(keys)
+
+
+@app.post(
+    "/api/direct-messages", status_code=status.HTTP_201_CREATED, response_model=SentResponse
+)
+def send_direct_message(
+    body: SendDirectMessageRequest, sender: CurrentUser, users: Users, store: DirectMessages
+) -> SentResponse:
+    if users.get_public_keys(body.recipient) is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "No user with that username.")
+
+    # The sender is the logged-in user. The request has no sender field at all.
+    msg = body.to_message(sender)
+
+    # The signature must be by the logged-in user's own signing key, over bytes rebuilt from
+    # the server's values (including that sender). A message signed by anyone else, or
+    # addressed to someone else, is refused here as well as by the recipient's browser.
+    sign_key = users.get_sign_public_key(sender)
+    if sign_key is None or not sign_key.verify(msg.signature, direct_message_bytes(msg)):
+        raise HTTPException(
+            status.HTTP_422_UNPROCESSABLE_CONTENT,
+            "The message signature doesn't match your signing key.",
+        )
+
+    if not store.insert(msg):
+        raise HTTPException(status.HTTP_409_CONFLICT, "A message with that id already exists.")
+    return SentResponse(id=msg.id)
+
+
 @app.get("/api/me/messages", response_model=MyMessagesResponse)
-def my_messages(username: CurrentUser) -> MyMessagesResponse:
-    # Messages aren't linked to users yet, so nobody has any.
-    return MyMessagesResponse(messages=[])
+def my_messages(username: CurrentUser, store: DirectMessages) -> MyMessagesResponse:
+    """Messages sent to the logged-in user: id, sender, and time. Newest first."""
+    entries = store.inbox(username, INBOX_LIMIT)
+    return MyMessagesResponse(messages=[InboxEntryResponse.from_entry(e) for e in entries])
+
+
+@app.get("/api/me/messages/{msg_id}", response_model=DirectMessageResponse)
+def my_message(
+    msg_id: MessageIdParam, username: CurrentUser, store: DirectMessages
+) -> DirectMessageResponse:
+    # The query only matches messages sent to this user. One sent to someone else gets the
+    # same 404 as one that doesn't exist, so this can't be used to probe for message ids.
+    received = store.get_for_recipient(username, msg_id)
+    if received is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "No such message.")
+    return DirectMessageResponse.from_received(received)

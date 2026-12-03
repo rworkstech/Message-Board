@@ -9,6 +9,7 @@ field), so route handlers never see an unchecked string.
 import base64
 import binascii
 import re
+from datetime import datetime
 from typing import Annotated, Callable, Literal
 
 from pydantic import (
@@ -24,19 +25,27 @@ from .domain import (
     CHALLENGE_BYTES,
     CT_MAX_BYTES,
     CT_MIN_BYTES,
+    DM_VERSION,
     EC_SPKI_BYTES,
     INDEX_MAX_LEN,
     IV_BYTES,
     KDF_NAME,
     MAX_ITERATIONS,
+    MESSAGE_ID_HEX_LEN,
     MESSAGE_VERSION,
     MIN_ITERATIONS,
     RSA_SPKI_BYTES,
     SALT_BYTES,
     SIGNATURE_BYTES,
     USERNAME_MAX_LEN,
+    WRAPPED_KEY_BYTES,
+    DirectMessage,
     EncryptionPublicKey,
+    InboxEntry,
+    MessageId,
     MessageIndex,
+    PublicKeys,
+    ReceivedMessage,
     SigningPublicKey,
     StoredMessage,
     Username,
@@ -129,6 +138,7 @@ def _public_key_field(cls, n_bytes: int):
 # Typed usernames are checked as typed, then lowercased (see Username.from_input).
 UsernameField = _field(Username, Username.from_input, USERNAME_MAX_LEN)
 MessageIndexField = _field(MessageIndex, MessageIndex, INDEX_MAX_LEN)
+MessageIdField = _field(MessageId, MessageId, MESSAGE_ID_HEX_LEN)
 EncryptionPublicKeyField = _public_key_field(EncryptionPublicKey, RSA_SPKI_BYTES)
 SigningPublicKeyField = _public_key_field(SigningPublicKey, EC_SPKI_BYTES)
 
@@ -235,5 +245,96 @@ class UserResponse(BaseModel):
     username: UsernameField
 
 
+class UserKeysResponse(BaseModel):
+    """A user's two public keys, so another user's browser can encrypt to them and check
+    their signatures."""
+
+    username: UsernameField
+    encPublicKey: EncryptionPublicKeyField
+    signPublicKey: SigningPublicKeyField
+
+    @classmethod
+    def from_keys(cls, keys: PublicKeys) -> "UserKeysResponse":
+        return cls(username=keys.username, encPublicKey=keys.enc, signPublicKey=keys.sign)
+
+
+# ---------------------------------------------------------------------------
+# Direct messages
+# ---------------------------------------------------------------------------
+
+
+class SendDirectMessageRequest(BaseModel):
+    """Exactly what encryptDirectMessage() in src/messaging.js produces.
+
+    There is no sender field: the sender is the logged-in user, and extra="forbid" rejects a
+    request that tries to name one."""
+
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+    v: Literal[DM_VERSION]
+    id: MessageIdField
+    recipient: UsernameField
+    wrappedKey: Base64Bytes(WRAPPED_KEY_BYTES, WRAPPED_KEY_BYTES)
+    iv: Base64Bytes(IV_BYTES, IV_BYTES)
+    ct: Base64Bytes(CT_MIN_BYTES, CT_MAX_BYTES)
+    signature: Base64Bytes(SIGNATURE_BYTES, SIGNATURE_BYTES)
+
+    def to_message(self, sender: Username) -> DirectMessage:
+        """sender must come from the login session (main.py)."""
+        return DirectMessage(
+            id=self.id,
+            version=self.v,
+            sender=sender,
+            recipient=self.recipient,
+            wrapped_key=self.wrappedKey,
+            iv=self.iv,
+            ciphertext=self.ct,
+            signature=self.signature,
+        )
+
+
+class SentResponse(BaseModel):
+    id: MessageIdField
+
+
+class InboxEntryResponse(BaseModel):
+    id: MessageIdField
+    sender: UsernameField
+    sentAt: datetime
+
+    @classmethod
+    def from_entry(cls, entry: InboxEntry) -> "InboxEntryResponse":
+        return cls(id=entry.id, sender=entry.sender, sentAt=entry.sent_at)
+
+
 class MyMessagesResponse(BaseModel):
-    messages: list[MessageResponse]
+    messages: list[InboxEntryResponse]
+
+
+class DirectMessageResponse(BaseModel):
+    """One message, with everything the recipient's browser needs to check and decrypt it."""
+
+    v: int
+    id: MessageIdField
+    sender: UsernameField
+    recipient: UsernameField
+    wrappedKey: Base64Bytes(WRAPPED_KEY_BYTES, WRAPPED_KEY_BYTES)
+    iv: Base64Bytes(IV_BYTES, IV_BYTES)
+    ct: Base64Bytes(CT_MIN_BYTES, CT_MAX_BYTES)
+    signature: Base64Bytes(SIGNATURE_BYTES, SIGNATURE_BYTES)
+    sentAt: datetime
+
+    @classmethod
+    def from_received(cls, received: ReceivedMessage) -> "DirectMessageResponse":
+        msg = received.message
+        return cls(
+            v=msg.version,
+            id=msg.id,
+            sender=msg.sender,
+            recipient=msg.recipient,
+            wrappedKey=msg.wrapped_key,
+            iv=msg.iv,
+            ct=msg.ciphertext,
+            signature=msg.signature,
+            sentAt=received.sent_at,
+        )

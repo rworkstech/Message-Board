@@ -22,7 +22,7 @@ export const RSA_PARAMS = {
   hash: "SHA-256",
 };
 export const ECDSA_PARAMS = { name: "ECDSA", namedCurve: "P-256" };
-const ECDSA_SIGN = { name: "ECDSA", hash: "SHA-256" };
+export const ECDSA_SIGN = { name: "ECDSA", hash: "SHA-256" };
 
 const KEY_FILE_TYPE = "msgboard-keys";
 const KEY_FILE_VERSION = 1;
@@ -49,7 +49,7 @@ export function normalizeUsername(input) {
 }
 
 /** True if username is already in stored form (what normalizeUsername returns). */
-function isStoredUsername(username) {
+export function isStoredUsername(username) {
   return typeof username === "string" && USERNAME_STORED_PATTERN.test(username);
 }
 
@@ -58,14 +58,17 @@ function isStoredUsername(username) {
  * bytes, the key file, or the session, so an unchecked value (for example one containing
  * "\n") can never get there.
  */
-function requireStoredUsername(username) {
+export function requireStoredUsername(username) {
   if (!isStoredUsername(username)) throw new Error("Invalid username.");
 }
 
-/** Generates the two key pairs. They are extractable only so they can be saved to the key file. */
+/**
+ * Generates the two key pairs. They are extractable only so they can be saved to the key file.
+ * The RSA key only wraps and unwraps message keys (see messaging.js); it never encrypts data.
+ */
 export async function generateKeyPairs() {
   const [encryption, signing] = await Promise.all([
-    crypto.subtle.generateKey(RSA_PARAMS, true, ["encrypt", "decrypt"]),
+    crypto.subtle.generateKey(RSA_PARAMS, true, ["wrapKey", "unwrapKey"]),
     crypto.subtle.generateKey(ECDSA_PARAMS, true, ["sign", "verify"]),
   ]);
   return { encryption, signing };
@@ -165,8 +168,10 @@ export async function loadKeyFile(fileText, passphrase) {
   let encryptKey, signKey;
   try {
     [encryptKey, signKey] = await Promise.all([
+      // unwrapKey only: it can turn a wrapped message key into a non-extractable AES key,
+      // but can't be used to decrypt arbitrary data and hand the bytes to page scripts.
       crypto.subtle.importKey("pkcs8", fromBase64(secret.encPrivateKey), RSA_PARAMS, false, [
-        "decrypt",
+        "unwrapKey",
       ]),
       crypto.subtle.importKey("pkcs8", fromBase64(secret.signPrivateKey), ECDSA_PARAMS, false, [
         "sign",
@@ -190,7 +195,8 @@ function isPrivateKey(key, algorithmName, usages) {
 }
 
 /**
- * The logged-in session entity: { username, encryptKey, signKey }.
+ * The logged-in session entity: { username, encryptKey, signKey }. encryptKey is the private
+ * half of the encryption key pair, and it can only unwrap message keys.
  *
  * It can only be made in a valid state: a stored-form username and two non-extractable
  * private keys of exactly the right kind, each allowed to do only its one job. The result
@@ -199,7 +205,7 @@ function isPrivateKey(key, algorithmName, usages) {
 export function makeSession({ username, encryptKey, signKey }) {
   requireStoredUsername(username);
   if (
-    !isPrivateKey(encryptKey, RSA_PARAMS.name, ["decrypt"]) ||
+    !isPrivateKey(encryptKey, RSA_PARAMS.name, ["unwrapKey"]) ||
     encryptKey.algorithm.modulusLength !== RSA_PARAMS.modulusLength ||
     encryptKey.algorithm.hash?.name !== RSA_PARAMS.hash
   ) {

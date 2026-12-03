@@ -10,115 +10,19 @@ import pytest
 from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.asymmetric import ec, rsa
 from fastapi.testclient import TestClient
-from helpers import RSA_SPKI, raw_sign, spki
+from helpers import FakeDirectMessageStore, FakeUserStore, User, b64, raw_sign, spki
 
 from app.domain import EncryptionPublicKey, SessionToken, SigningPublicKey, Username
-from app.keys import login_message, registration_message
+from app.keys import login_message
 from app.main import (
     CHALLENGE_TTL_SECONDS,
     MAX_OPEN_CHALLENGES,
     SESSION_IDLE_SECONDS,
     SESSION_MAX_SECONDS,
     app,
+    get_direct_message_store,
     get_user_store,
 )
-
-
-def b64(raw: bytes) -> str:
-    return base64.b64encode(raw).decode()
-
-
-class User:
-    def __init__(self, username: str):
-        self.username = username
-        self.sign_key = ec.generate_private_key(ec.SECP256R1())
-        self.enc_spki = RSA_SPKI
-        self.sign_spki = spki(self.sign_key.public_key())
-
-    def register_body(self, username=None, **overrides):
-        name = (username or self.username).lower()
-        body = {
-            "username": username or self.username,
-            "encPublicKey": b64(self.enc_spki),
-            "signPublicKey": b64(self.sign_spki),
-            "proof": b64(
-                raw_sign(
-                    self.sign_key,
-                    registration_message(
-                        Username(name),
-                        EncryptionPublicKey(self.enc_spki),
-                        SigningPublicKey(self.sign_spki),
-                    ),
-                )
-            ),
-        }
-        body.update(overrides)
-        return body
-
-    def sign_challenge(self, challenge_b64: str, username=None) -> str:
-        challenge = base64.b64decode(challenge_b64)
-        data = login_message(Username(username or self.username), challenge)
-        return b64(raw_sign(self.sign_key, data))
-
-
-class FakeUserStore:
-    """Behaves like UserStore, with a clock the tests can move forward. Like the real store,
-    it only accepts domain types."""
-
-    def __init__(self):
-        self.now = 1_000_000.0
-        self.users = {}  # username -> (enc_spki, sign_spki)
-        self.challenges = {}  # challenge -> (username, expires_at)
-        self.sessions = {}  # token_hash -> [username, idle_expires_at, expires_at]
-
-    def create_user(self, username, enc, sign):
-        assert isinstance(username, Username)
-        assert isinstance(enc, EncryptionPublicKey) and isinstance(sign, SigningPublicKey)
-        if username.value in self.users:
-            return False
-        self.users[username.value] = (enc.der, sign.der)
-        return True
-
-    def user_exists(self, username):
-        assert isinstance(username, Username)
-        return username.value in self.users
-
-    def get_sign_public_key(self, username):
-        assert isinstance(username, Username)
-        row = self.users.get(username.value)
-        return None if row is None else SigningPublicKey(row[1])
-
-    def create_challenge(self, username, challenge, ttl, max_open):
-        assert isinstance(username, Username)
-        self.challenges = {c: v for c, v in self.challenges.items() if v[1] > self.now}
-        if sum(1 for u, _ in self.challenges.values() if u == username.value) >= max_open:
-            return False
-        self.challenges[challenge] = (username.value, self.now + ttl)
-        return True
-
-    def consume_challenge(self, username, challenge):
-        assert isinstance(username, Username)
-        row = self.challenges.get(challenge)
-        if row is None or row[0] != username.value:
-            return False
-        del self.challenges[challenge]
-        return row[1] > self.now
-
-    def create_session(self, token, username, idle, max_s):
-        assert isinstance(token, SessionToken) and isinstance(username, Username)
-        self.sessions[token.hash()] = [username.value, self.now + idle, self.now + max_s]
-
-    def touch_session(self, token, idle):
-        assert isinstance(token, SessionToken)
-        row = self.sessions.get(token.hash())
-        if row is None or row[1] <= self.now or row[2] <= self.now:
-            return None
-        row[1] = min(self.now + idle, row[2])
-        return Username(row[0])
-
-    def delete_session(self, token):
-        assert isinstance(token, SessionToken)
-        self.sessions.pop(token.hash(), None)
 
 
 @pytest.fixture
@@ -129,6 +33,8 @@ def users():
 @pytest.fixture
 def client(users):
     app.dependency_overrides[get_user_store] = lambda: users
+    dms = FakeDirectMessageStore(users)
+    app.dependency_overrides[get_direct_message_store] = lambda: dms
     # https, so the client sends back the Secure session cookie.
     yield TestClient(app, base_url="https://testserver")
     app.dependency_overrides.clear()

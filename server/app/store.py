@@ -10,8 +10,13 @@ from psycopg_pool import ConnectionPool
 
 from .domain import (
     CHALLENGE_BYTES,
+    DirectMessage,
     EncryptionPublicKey,
+    InboxEntry,
+    MessageId,
     MessageIndex,
+    PublicKeys,
+    ReceivedMessage,
     SessionToken,
     SigningPublicKey,
     StoredMessage,
@@ -113,6 +118,21 @@ class UserStore:
             ).fetchone()
         return None if row is None else SigningPublicKey(bytes(row[0]))
 
+    def get_public_keys(self, username: Username) -> PublicKeys | None:
+        require_type(username, Username, "username")
+        with self._pool.connection() as conn:
+            row = conn.execute(
+                "SELECT enc_public_key, sign_public_key FROM users WHERE username = %s",
+                (username.value,),
+            ).fetchone()
+        if row is None:
+            return None
+        return PublicKeys(
+            username=username,
+            enc=EncryptionPublicKey(bytes(row[0])),
+            sign=SigningPublicKey(bytes(row[1])),
+        )
+
     # ---- login challenges ----
 
     def create_challenge(
@@ -198,3 +218,90 @@ class UserStore:
         require_type(token, SessionToken, "token")
         with self._pool.connection() as conn:
             conn.execute("DELETE FROM sessions WHERE token_hash = %s", (token.hash(),))
+
+
+class DirectMessageStore:
+    """End-to-end encrypted messages between users.
+
+    Every read takes the recipient and puts it in the WHERE clause, so a user can only ever get
+    their own messages. That rule is in the query itself, not in a check after it."""
+
+    def __init__(self, pool: ConnectionPool):
+        self._pool = pool
+
+    def insert(self, msg: DirectMessage) -> bool:
+        """Returns False if the id is already used (nothing is overwritten)."""
+        require_type(msg, DirectMessage, "msg")
+        with self._pool.connection() as conn:
+            row = conn.execute(
+                """
+                INSERT INTO direct_messages
+                    (msg_id, version, sender, recipient, wrapped_key, iv, ciphertext, signature)
+                VALUES (%s, %s, %s, %s, %s, %s, %s, %s)
+                ON CONFLICT (msg_id) DO NOTHING
+                RETURNING msg_id
+                """,
+                (
+                    msg.id.value,
+                    msg.version,
+                    msg.sender.value,
+                    msg.recipient.value,
+                    msg.wrapped_key,
+                    msg.iv,
+                    msg.ciphertext,
+                    msg.signature,
+                ),
+            ).fetchone()
+            return row is not None
+
+    def inbox(self, recipient: Username, limit: int) -> list[InboxEntry]:
+        """The newest messages sent to recipient: id, sender, and time only."""
+        require_type(recipient, Username, "recipient")
+        require_type(limit, int, "limit")
+        with self._pool.connection() as conn:
+            rows = conn.execute(
+                """
+                SELECT msg_id, sender, created_at
+                FROM direct_messages
+                WHERE recipient = %s
+                ORDER BY created_at DESC, msg_id
+                LIMIT %s
+                """,
+                (recipient.value, limit),
+            ).fetchall()
+        return [
+            InboxEntry(id=MessageId(msg_id), sender=Username(sender), sent_at=created_at)
+            for msg_id, sender, created_at in rows
+        ]
+
+    def get_for_recipient(self, recipient: Username, msg_id: MessageId) -> ReceivedMessage | None:
+        """The message, only if it was sent to recipient. A message sent to someone else is
+        reported exactly like one that doesn't exist."""
+        require_type(recipient, Username, "recipient")
+        require_type(msg_id, MessageId, "msg_id")
+        with self._pool.connection() as conn:
+            row = conn.execute(
+                """
+                SELECT version, sender, wrapped_key, iv, ciphertext, signature, created_at
+                FROM direct_messages
+                WHERE msg_id = %s AND recipient = %s
+                """,
+                (msg_id.value, recipient.value),
+            ).fetchone()
+        if row is None:
+            return None
+        version, sender, wrapped_key, iv, ciphertext, signature, created_at = row
+        # DirectMessage checks itself, so a bad row is an error here, never sent to a browser.
+        return ReceivedMessage(
+            message=DirectMessage(
+                id=msg_id,
+                version=version,
+                sender=Username(sender),
+                recipient=recipient,
+                wrapped_key=bytes(wrapped_key),
+                iv=bytes(iv),
+                ciphertext=bytes(ciphertext),
+                signature=bytes(signature),
+            ),
+            sent_at=created_at,
+        )

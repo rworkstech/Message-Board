@@ -5,6 +5,7 @@ import LookupPage from "./pages/LookupPage.jsx";
 import RegisterPage from "./pages/RegisterPage.jsx";
 import LoginPage from "./pages/LoginPage.jsx";
 import MessagesPage from "./pages/MessagesPage.jsx";
+import SendPage from "./pages/SendPage.jsx";
 import { useSession } from "./session.jsx";
 
 export default function App() {
@@ -19,7 +20,10 @@ export default function App() {
           <NavLink to="/decrypt">Decrypt</NavLink>
           <NavLink to="/lookup">Look up</NavLink>
           {session ? (
-            <NavLink to="/messages">My messages</NavLink>
+            <>
+              <NavLink to="/messages">My messages</NavLink>
+              <NavLink to="/send">Send</NavLink>
+            </>
           ) : (
             <>
               <NavLink to="/register">Register</NavLink>
@@ -37,6 +41,7 @@ export default function App() {
           <Route path="/register" element={<RegisterPage />} />
           <Route path="/login" element={<LoginPage />} />
           <Route path="/messages" element={<MessagesPage />} />
+          <Route path="/send" element={<SendPage />} />
           <Route path="*" element={<Navigate to="/encrypt" replace />} />
         </Routes>
       </main>

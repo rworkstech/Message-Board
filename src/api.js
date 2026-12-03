@@ -99,15 +99,80 @@ export async function verifyLogin(username, challenge, signature) {
   throw new Error(await readError(res, `Login failed (HTTP ${res.status}).`));
 }
 
+/** The error for a 401: callers check err.status and send the user back to the login page. */
+function sessionEnded() {
+  const err = new Error("Your session has ended. Please log in again.");
+  err.status = 401;
+  return err;
+}
+
+// ---- Direct messages (see messaging.js) ----
+
+const USERNAME_PATTERN = /^[a-z][a-z0-9_-]{2,31}$/;
+const MESSAGE_ID_PATTERN = /^[0-9a-f]{32}$/;
+
+/**
+ * Looks up one user's public keys (login required). Resolves to
+ * { username, encPublicKey, signPublicKey }, ready for importUserKeys.
+ */
+export async function fetchUserKeys(username) {
+  if (!USERNAME_PATTERN.test(username)) throw new Error("Invalid username.");
+  const res = await fetch(`/api/users/${encodeURIComponent(username)}/keys`);
+  if (res.status === 200) {
+    const body = await res.json();
+    // The answer must be about the user that was asked for.
+    if (body?.username !== username) throw new Error("The server sent keys for the wrong user.");
+    return body;
+  }
+  if (res.status === 401) throw sessionEnded();
+  if (res.status === 404) throw new Error(`There's no user called ${username}.`);
+  throw new Error(await readError(res, `Could not look up that user (HTTP ${res.status}).`));
+}
+
+/**
+ * Sends a message from encryptDirectMessage. Only the encrypted fields are sent, never the
+ * plaintext or a sender: the server takes the sender from the login. Resolves to the id.
+ */
+export async function sendDirectMessage(encrypted) {
+  const body = {
+    v: encrypted.v,
+    id: encrypted.id,
+    recipient: encrypted.recipient,
+    wrappedKey: encrypted.wrappedKey,
+    iv: encrypted.iv,
+    ct: encrypted.ct,
+    signature: encrypted.signature,
+  };
+  const res = await postJson("/api/direct-messages", body);
+  if (res.status === 201) return (await res.json()).id;
+  if (res.status === 401) throw sessionEnded();
+  if (res.status === 404) throw new Error(`There's no user called ${body.recipient}.`);
+  if (res.status === 413) throw new Error("The message is too large to send.");
+  throw new Error(await readError(res, `Could not send the message (HTTP ${res.status}).`));
+}
+
+/** The logged-in user's inbox: [{ id, sender, sentAt }], newest first. */
 export async function fetchMyMessages() {
   const res = await fetch("/api/me/messages");
   if (res.status === 200) return (await res.json()).messages;
-  if (res.status === 401) {
-    const err = new Error("Your session has ended. Please log in again.");
-    err.status = 401;
-    throw err;
-  }
+  if (res.status === 401) throw sessionEnded();
   throw new Error(await readError(res, `Could not load your messages (HTTP ${res.status}).`));
+}
+
+/** One message sent to the logged-in user, with everything needed to check and decrypt it. */
+export async function fetchMyMessage(id) {
+  if (!MESSAGE_ID_PATTERN.test(id)) throw new Error("Invalid message id.");
+  const res = await fetch(`/api/me/messages/${id}`);
+  if (res.status === 200) {
+    const message = await res.json();
+    // The server must return the message that was asked for, not a different one. The id is
+    // covered by the sender's signature, so it can't be changed to match.
+    if (message?.id !== id) throw new Error("The server sent a different message.");
+    return message;
+  }
+  if (res.status === 401) throw sessionEnded();
+  if (res.status === 404) throw new Error("That message wasn't found.");
+  throw new Error(await readError(res, `Could not load the message (HTTP ${res.status}).`));
 }
 
 export async function logout() {

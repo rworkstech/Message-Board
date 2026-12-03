@@ -21,14 +21,20 @@ docker compose up -d
 ```
 
 The first time the container starts, [server/db/init/01-init.sh](server/db/init/01-init.sh) creates the `messages` table and the
-limited `msgboard_app` role, and [server/db/init/02-users.sh](server/db/init/02-users.sh) creates the `users`, `login_challenges`, and
-`sessions` tables. These scripts only run when the data volume is empty. To start over with a
+limited `msgboard_app` role, [server/db/init/02-users.sh](server/db/init/02-users.sh) creates the `users`, `login_challenges`, and
+`sessions` tables, and [server/db/init/03-direct-messages.sh](server/db/init/03-direct-messages.sh) creates the `direct_messages` table. These scripts only run when the data volume is empty. To start over with a
 fresh database: `docker compose down -v`.
 
 If your database was created before user accounts were added, add the new tables once with:
 
 ```bash
 docker compose exec db sh /docker-entrypoint-initdb.d/02-users.sh
+```
+
+If it was created before message passing was added, add the `direct_messages` table once with:
+
+```bash
+docker compose exec db sh /docker-entrypoint-initdb.d/03-direct-messages.sh
 ```
 
 In Git Bash, put `MSYS_NO_PATHCONV=1 ` in front of that command, or Git Bash turns the container path into a Windows path.
@@ -62,8 +68,16 @@ FastAPI server on port 8000.
   browser makes your key pairs, sends only the public keys, and downloads your encrypted key file.
 - **Log in page** (`/login`): choose your key file and enter its passphrase. The browser signs a one-time
   challenge from the server, then shows **My messages** (`/messages`).
+- **Send page** (`/send`, logged in): type the recipient's username and click **Find user**. The page shows
+  their key fingerprint. Type a message and click **Encrypt and send**. The browser encrypts it with a new
+  AES-256-GCM key, wraps that key with the recipient's RSA-OAEP public key, and signs it with your ECDSA key.
+- **My messages** (`/messages`, logged in): lists the messages sent to you (sender and time). Click **Open**
+  to check the sender's signature and decrypt the message in your browser, using the private keys loaded from
+  your key file at login. The page also shows your own key fingerprint, after checking that the keys the
+  server publishes for you match your key file.
 
-See [user-keys-writeup.md](user-keys-writeup.md) for how users, keys, and login work.
+See [user-keys-writeup.md](user-keys-writeup.md) for how users, keys, and login work, and
+[messaging-writeup.md](messaging-writeup.md) for how messages between users are encrypted and signed.
 
 To serve the production build with its Content-Security-Policy header: `pnpm build`, then `pnpm preview`.
 
@@ -96,13 +110,31 @@ The server only stores public keys. It never receives a private key or the key f
 | `POST` | `/api/login/verify` | `{username, challenge, signature}` → `200 {"username": "..."}` and sets the `session` cookie, or `401` |
 | `POST` | `/api/logout` | → `204`, ends the session |
 | `GET` | `/api/me` | → `200 {"username": "..."}`, or `401` |
-| `GET` | `/api/me/messages` | → `200 {"messages": []}`, or `401` |
+| `GET` | `/api/me/messages` | → `200 {"messages": [{id, sender, sentAt}]}`, newest first (up to 200), or `401` |
 
 - **username:** 3–32 characters, `A-Z a-z 0-9 _ -`, starting with a letter. Lowercased by the server.
 - **encPublicKey:** Base64 SPKI of an RSA-OAEP 3072-bit key with e = 65537 (422 bytes).
 - **signPublicKey:** Base64 SPKI of an ECDSA P-256 key (91 bytes).
 - **proof / signature:** Base64 of the raw 64-byte ECDSA P-256 / SHA-256 signature from Web Crypto.
 - **challenge:** Base64 of the 32 bytes the server sent.
+
+### Direct messages
+
+Encrypted and signed in the browser. The server can't read them. All of these require a login.
+
+| Method | Path | Body / result |
+| --- | --- | --- |
+| `GET` | `/api/users/{username}/keys` | → `200 {username, encPublicKey, signPublicKey}`, `404` for an unknown user |
+| `POST` | `/api/direct-messages` | `{v, id, recipient, wrappedKey, iv, ct, signature}` → `201 {"id": "..."}`. `404` unknown recipient, `409` id already used, `422` malformed or the signature isn't by your signing key |
+| `GET` | `/api/me/messages/{id}` | → `200 {v, id, sender, recipient, wrappedKey, iv, ct, signature, sentAt}`, or `404` (also for a message sent to someone else) |
+
+- **There is no sender field.** The server sets the sender from the login session, and rejects a request that includes one.
+- **v** must be `1`. **id:** 32 lowercase hex characters, random, chosen by the sender's browser.
+- **wrappedKey:** Base64 of exactly 384 bytes (the AES-256 key wrapped with RSA-OAEP-3072/SHA-256).
+- **iv:** exactly 12 bytes. **ct:** 16 bytes to 64 KiB (the AES-GCM cipher text with its tag).
+- **signature:** raw 64-byte ECDSA P-256 / SHA-256 signature over
+  the lines `msgboard-dm-v1`, `id`, `sender`, `recipient`, `wrappedKey`, `iv`, `ct`, joined with `\n`. The
+  server checks it with the sender's stored key, and the recipient's browser checks it again before decrypting.
 
 ## Testing
 
@@ -138,6 +170,15 @@ The tests in [server/tests/test_users.py](server/tests/test_users.py) check regi
 uniqueness, key types, the proof signature), login (single-use and expiring challenges, wrong keys,
 signatures over the wrong bytes, DER signatures), the session cookie flags, and the idle and absolute
 session timeouts.
+
+The tests in [src/messaging.test.js](src/messaging.test.js) check direct messages: that they round-trip, that
+every message gets a new AES key, IV, and id, that only the recipient's private key can unwrap them, that a
+changed field, a forged or re-signed message, a wrong sender, or an AES-128 key is rejected, that weak or
+swapped public keys from the server are refused, and that the signed bytes match the server's.
+
+The tests in [server/tests/test_direct_messages.py](server/tests/test_direct_messages.py) check that the sender always comes from the
+login, that the server refuses signatures by anyone but the logged-in user or naming a different recipient,
+that users can only list and open their own messages, that ids can't be reused, and the size and format checks.
 
 The tests in [server/tests/test_api.py](server/tests/test_api.py) check the server's validation: index rules, Base64 and
 length checks, size limits, no overwriting an existing index, and that errors don't echo input back. To also

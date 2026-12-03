@@ -1,6 +1,15 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { encryptMessage } from "./crypto.js";
-import { fetchMessage, registerUser, saveMessage, verifyLogin } from "./api.js";
+import {
+  fetchMessage,
+  fetchMyMessage,
+  fetchMyMessages,
+  fetchUserKeys,
+  registerUser,
+  saveMessage,
+  sendDirectMessage,
+  verifyLogin,
+} from "./api.js";
 import { exportPublicKeys, generateKeyPairs, registrationMessage, sign } from "./keys.js";
 
 function mockFetch(status, body) {
@@ -110,5 +119,87 @@ describe("verifyLogin", () => {
   it("shows the server's error message on failure", async () => {
     mockFetch(401, { detail: "Login failed. The challenge expired." });
     await expect(verifyLogin("alice", "a", "b")).rejects.toThrow(/challenge expired/);
+  });
+});
+
+describe("sendDirectMessage", () => {
+  const encrypted = {
+    v: 1,
+    id: "0".repeat(32),
+    recipient: "bob",
+    wrappedKey: "d2s=",
+    iv: "aXY=",
+    ct: "Y3Q=",
+    signature: "c2ln",
+  };
+
+  it("sends only the encrypted fields, never a sender or plaintext", async () => {
+    const fetchFn = mockFetch(201, { id: encrypted.id });
+    await expect(
+      sendDirectMessage({ ...encrypted, sender: "alice", plaintext: "secret" })
+    ).resolves.toBe(encrypted.id);
+
+    const [url, init] = fetchFn.mock.calls[0];
+    expect(url).toBe("/api/direct-messages");
+    expect(JSON.parse(init.body)).toEqual(encrypted);
+    expect(init.body).not.toContain("secret");
+    expect(init.body).not.toContain("alice");
+  });
+
+  it("reports an unknown recipient and a rejected signature", async () => {
+    mockFetch(404, { detail: "No user with that username." });
+    await expect(sendDirectMessage(encrypted)).rejects.toThrow(/no user called bob/);
+    mockFetch(422, { detail: "The message signature doesn't match your signing key." });
+    await expect(sendDirectMessage(encrypted)).rejects.toThrow(/signature doesn't match/);
+  });
+
+  it("marks an ended session with status 401", async () => {
+    mockFetch(401, { detail: "Not logged in." });
+    await expect(sendDirectMessage(encrypted)).rejects.toMatchObject({ status: 401 });
+  });
+});
+
+describe("fetchUserKeys", () => {
+  it("looks up one user by name", async () => {
+    const keys = { username: "bob", encPublicKey: "ZQ==", signPublicKey: "cw==" };
+    const fetchFn = mockFetch(200, keys);
+    await expect(fetchUserKeys("bob")).resolves.toEqual(keys);
+    expect(fetchFn.mock.calls[0][0]).toBe("/api/users/bob/keys");
+  });
+
+  it("refuses keys for a different user than the one asked for", async () => {
+    mockFetch(200, { username: "mallory", encPublicKey: "ZQ==", signPublicKey: "cw==" });
+    await expect(fetchUserKeys("bob")).rejects.toThrow(/wrong user/);
+  });
+
+  it("rejects a name not in stored form without calling the server", async () => {
+    const fetchFn = mockFetch(200, {});
+    await expect(fetchUserKeys("../me")).rejects.toThrow(/Invalid username/);
+    await expect(fetchUserKeys("Bob")).rejects.toThrow(/Invalid username/);
+    expect(fetchFn).not.toHaveBeenCalled();
+  });
+});
+
+describe("fetchMyMessages / fetchMyMessage", () => {
+  it("returns the inbox list", async () => {
+    const list = [{ id: "a".repeat(32), sender: "alice", sentAt: "2026-12-02T12:00:00Z" }];
+    mockFetch(200, { messages: list });
+    await expect(fetchMyMessages()).resolves.toEqual(list);
+  });
+
+  it("refuses a different message than the one asked for", async () => {
+    mockFetch(200, { id: "b".repeat(32) });
+    await expect(fetchMyMessage("a".repeat(32))).rejects.toThrow(/different message/);
+  });
+
+  it("rejects a bad id without calling the server", async () => {
+    const fetchFn = mockFetch(200, {});
+    await expect(fetchMyMessage("../../etc")).rejects.toThrow(/Invalid message id/);
+    expect(fetchFn).not.toHaveBeenCalled();
+  });
+
+  it("marks an ended session with status 401", async () => {
+    mockFetch(401, {});
+    await expect(fetchMyMessages()).rejects.toMatchObject({ status: 401 });
   });
 });
