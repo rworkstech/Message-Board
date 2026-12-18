@@ -10,6 +10,17 @@ import {
   sign,
 } from "../keys.js";
 import { registerUser } from "../api.js";
+import Page from "../components/Page.jsx";
+
+const STEPS = [
+  "Pick a username and a key file passphrase of at least 15 characters.",
+  "Your browser generates two key pairs: RSA-OAEP-3072 to receive encrypted messages, and ECDSA P-256 to sign the messages you send.",
+  "Your private keys are encrypted with your passphrase into a key file, which downloads to your computer.",
+  "Only your username and public keys are sent to the server, along with a signature proving you hold the matching private key.",
+];
+
+const KEEP_SAFE =
+  "Keep your key file and passphrase safe. You need both to log in, and nobody can recover them for you, not even the server.";
 
 function keyFileName(username) {
   return `msgboard-${username}.keys.json`;
@@ -79,31 +90,49 @@ export default function RegisterPage() {
 
   if (created) {
     return (
-      <section>
-        <h2>User created</h2>
-        <div className="result">
-          <p className="success">
-            Your username is <code>{created.username}</code>. Your key file{" "}
-            <code>{keyFileName(created.username)}</code> should be downloading now.
-          </p>
-          <p className="hint">
-            Keep the key file and passphrase safe. You need both to log in, and nobody can recover
-            them for you: the server only has your public keys.
-          </p>
-          <button type="button" onClick={() => download(created.url, keyFileName(created.username))}>
+      <Page
+        eyebrow="Account"
+        title="Account created"
+        intro="Your keys are ready. Next, log in with your key file."
+        steps={[
+          <>
+            Find <code>{keyFileName(created.username)}</code> in your downloads.
+          </>,
+          "Move it somewhere safe, such as a password manager or an encrypted drive.",
+          "Log in by choosing the key file and entering its passphrase.",
+        ]}
+        note={KEEP_SAFE}
+        noteTone="warning"
+      >
+        <p className="alert alert-success">
+          ✓ Your username is <code>{created.username}</code>. Your key file{" "}
+          <code>{keyFileName(created.username)}</code> should be downloading now.
+        </p>
+        <div className="button-row">
+          <Link to="/login" className="btn btn-primary">
+            Go to log in
+          </Link>
+          <button
+            type="button"
+            className="secondary"
+            onClick={() => download(created.url, keyFileName(created.username))}
+          >
             Download the key file again
           </button>
-          <p>
-            <Link to="/login">Go to the login page</Link>
-          </p>
         </div>
-      </section>
+      </Page>
     );
   }
 
   return (
-    <section>
-      <h2>Create a user</h2>
+    <Page
+      eyebrow="Account"
+      title="Create an account"
+      intro="Your account is a pair of keys made in your browser. No password is stored on the server."
+      steps={STEPS}
+      note={KEEP_SAFE}
+      noteTone="warning"
+    >
       <form onSubmit={handleSubmit}>
         <label>
           Username
@@ -142,10 +171,13 @@ export default function RegisterPage() {
           />
         </label>
         <button type="submit" disabled={!!step}>
-          {step || "Create user"}
+          {step || "Create account"}
         </button>
       </form>
-      {error && <p className="error">{error}</p>}
-    </section>
+      {error && <p className="alert alert-error">{error}</p>}
+      <p className="card-foot">
+        Already have a key file? <Link to="/login">Log in</Link>
+      </p>
+    </Page>
   );
 }

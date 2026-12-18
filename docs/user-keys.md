@@ -1,3 +1,5 @@
+# Users, keys, and login
+
 ## Why I chose my user and key design
 
 - **Username rules, 3–32 characters, case-insensitive:** Letters, numbers, `-` and `_`, starting with a letter. "Alice" and "alice" are the same user, so nobody can register a name that looks the same as someone else's. Usernames are checked as typed and then lowercased, in the browser, the API, and a database `CHECK`. I check before lowercasing because a few non-ASCII characters lowercase to ASCII letters (the Kelvin sign `K` becomes `k`). Allowing only ASCII also rules out lookalike Unicode names. The username is the table's primary key, and inserts use `ON CONFLICT DO NOTHING`, so two people can't grab the same name at the same moment. A taken name returns 409.
@@ -27,7 +29,7 @@
 3. The browser asks for a challenge (`POST /api/login/challenge`). The server stores 32 random bytes for that user and sends them back.
 4. The browser signs the labelled message and sends the username, challenge, and signature to `POST /api/login/verify`.
 5. The server deletes the challenge (it must exist, belong to this user, and not have expired), checks the signature against the stored public key, and sets the session cookie.
-6. The user lands on **My messages** (`/messages`), which calls `GET /api/me/messages`. Messages aren't linked to users yet, so the list is empty.
+6. The user lands on **Inbox** (`/messages`), which calls `GET /api/me/messages`. It lists the messages sent to the user (see [messaging.md](messaging.md)).
 
 
 ## Security considerations

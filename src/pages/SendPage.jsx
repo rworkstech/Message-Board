@@ -3,6 +3,14 @@ import { fetchUserKeys, sendDirectMessage } from "../api.js";
 import { normalizeUsername } from "../keys.js";
 import { MAX_MESSAGE_BYTES, encryptDirectMessage, importUserKeys } from "../messaging.js";
 import { LoginRequired, useAuthErrorHandler, useSession } from "../session.jsx";
+import Page from "../components/Page.jsx";
+
+const STEPS = [
+  "Find the recipient. Your browser fetches their public keys and checks they're the right type and size.",
+  "Compare their key fingerprint with them, in person or over another channel.",
+  "Your message is encrypted with a brand-new AES-256 key, and that key is wrapped with their RSA public key.",
+  "Your browser signs everything with your private key, so they can prove it came from you.",
+];
 
 export default function SendPage() {
   const { session } = useSession();
@@ -64,11 +72,15 @@ export default function SendPage() {
   }
 
   return (
-    <section>
-      <h2>Send a message</h2>
+    <Page
+      eyebrow="Direct messages"
+      title="Send a message"
+      intro="Encrypted in your browser so only the recipient can read it, and signed so they know it's from you."
+      steps={STEPS}
+      note="The server learns who you messaged and when, but never what you wrote."
+    >
       <p className="lead">
-        Sending as <strong>{session.username}</strong>. The message is encrypted in your browser
-        so only the recipient can read it, and signed so they can tell it's from you.
+        Sending as <strong>{session.username}</strong>
       </p>
 
       <form onSubmit={handleLookup}>
@@ -128,6 +140,6 @@ export default function SendPage() {
         </p>
       )}
       {error && <p className="alert alert-error">{error}</p>}
-    </section>
+    </Page>
   );
 }

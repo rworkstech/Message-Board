@@ -1,5 +1,5 @@
 // Browser-side encryption using the Web Crypto API (crypto.subtle).
-// Parameters match the choices in writeup.md.
+// Parameters match the choices in docs/passphrase-encryption.md.
 
 const VERSION = 1;
 export const KDF_NAME = "PBKDF2-SHA256";

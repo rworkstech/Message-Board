@@ -204,7 +204,7 @@ class CreatedResponse(BaseModel):
 
 
 # ---------------------------------------------------------------------------
-# Users and login (see user-keys-writeup.md)
+# Users and login (see docs/user-keys.md)
 # ---------------------------------------------------------------------------
 
 

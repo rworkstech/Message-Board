@@ -1,4 +1,4 @@
-// User key pairs, the encrypted key file, and login signatures. See user-keys-writeup.md.
+// User key pairs, the encrypted key file, and login signatures. See docs/user-keys.md.
 //
 // Private keys never leave the browser. Only the two SPKI public keys are sent to the server.
 

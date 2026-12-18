@@ -1,3 +1,5 @@
+# Message storage
+
 ## Why I chose my message storage
 
 - **Server stack, FastAPI:** We are using Python, and FastAPI checks every request against a Pydantic model before my code runs. The server never decrypts, so it doesn't affect the crypto.
@@ -9,7 +11,7 @@
 
 
 ## How it works
-1. The browser encrypts the message, as described in [writeup.md](writeup.md).
+1. The browser encrypts the message, as described in [passphrase-encryption.md](passphrase-encryption.md).
 2. When the user clicks **Save**, the browser sends only the version, KDF, iteration count, salt, IV, and cipher text, plus the index if the user typed one.
 3. The server checks the request, decodes the Base64, and stores the bytes. It replies with the index.
 4. On the **Look up** page, the browser asks for a message by its index. The server rebuilds the same JSON and sends it back.

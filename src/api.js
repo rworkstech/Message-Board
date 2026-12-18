@@ -71,7 +71,7 @@ export async function fetchMessage(index) {
   throw new Error(await readError(res, `Could not look up the message (HTTP ${res.status}).`));
 }
 
-// ---- Users and login (see user-keys-writeup.md) ----
+// ---- Users and login (see docs/user-keys.md) ----
 
 /**
  * Registers a username with its two public keys and a proof signature.

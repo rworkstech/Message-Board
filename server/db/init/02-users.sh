@@ -1,5 +1,5 @@
 #!/bin/sh
-# Users, login challenges, and sessions. See user-keys-writeup.md.
+# Users, login challenges, and sessions. See docs/user-keys.md.
 #
 # Runs automatically after 01-init.sh when the data volume is empty. To add these tables to
 # a database that already exists, run it once by hand:

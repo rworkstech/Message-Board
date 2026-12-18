@@ -1,5 +1,15 @@
 import { useState } from "react";
+import { Link } from "react-router-dom";
 import { decryptMessage } from "../crypto.js";
+import Page from "../components/Page.jsx";
+
+const STEPS = [
+  <>
+    Paste the encrypted message. It's JSON that starts with <code>{'{"v": 1'}</code>.
+  </>,
+  "Enter the passphrase the sender gave you.",
+  "Your browser rebuilds the key and decrypts. A wrong passphrase and a changed message give the same error, so an attacker learns nothing from it.",
+];
 
 export default function DecryptPage() {
   const [message, setMessage] = useState("");
@@ -25,8 +35,18 @@ export default function DecryptPage() {
   }
 
   return (
-    <section>
-      <h2>Decrypt a message</h2>
+    <Page
+      eyebrow="Passphrase messages"
+      title="Decrypt a message"
+      intro="Paste an encrypted message you were given and enter its passphrase."
+      steps={STEPS}
+      note={
+        <>
+          Were you given an index instead? Use <Link to="/lookup">Look up</Link> to download the
+          message first.
+        </>
+      }
+    >
       <form onSubmit={handleSubmit}>
         <label>
           Encrypted message
@@ -51,7 +71,7 @@ export default function DecryptPage() {
         </button>
       </form>
 
-      {error && <p className="error">{error}</p>}
+      {error && <p className="alert alert-error">{error}</p>}
 
       {plaintext !== null && (
         <div className="result">
@@ -59,6 +79,6 @@ export default function DecryptPage() {
           <pre>{plaintext}</pre>
         </div>
       )}
-    </section>
+    </Page>
   );
 }

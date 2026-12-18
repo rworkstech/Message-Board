@@ -1,8 +1,15 @@
 import { useState } from "react";
-import { useLocation, useNavigate } from "react-router-dom";
+import { Link, useLocation, useNavigate } from "react-router-dom";
 import { loadKeyFile, loginMessage, normalizeUsername, readKeyFileHeader, sign } from "../keys.js";
 import { requestChallenge, verifyLogin } from "../api.js";
 import { useSession } from "../session.jsx";
+import Page from "../components/Page.jsx";
+
+const STEPS = [
+  "Choose your key file. Your username fills in automatically.",
+  "Enter the key file passphrase. The file is decrypted in your browser and never uploaded.",
+  "Your browser signs a one-time challenge from the server with your private key, which proves it's you without sending any secret.",
+];
 
 const MAX_KEY_FILE_BYTES = 20_000; // a real key file is about 4 KB
 
@@ -72,9 +79,16 @@ export default function LoginPage() {
   }
 
   return (
-    <section>
-      <h2>Log in</h2>
-      {location.state?.notice && <p className="hint">{location.state.notice}</p>}
+    <Page
+      eyebrow="Account"
+      title="Log in"
+      intro="Unlock your key file to read and send private messages."
+      steps={STEPS}
+      note="Your private keys stay in this page's memory only. Reloading or closing the tab logs you out, so keep your key file handy."
+    >
+      {location.state?.notice && (
+        <p className="alert alert-info form-top">{location.state.notice}</p>
+      )}
       <form onSubmit={handleSubmit}>
         <label>
           Key file
@@ -107,7 +121,10 @@ export default function LoginPage() {
           {step || "Log in"}
         </button>
       </form>
-      {error && <p className="error">{error}</p>}
-    </section>
+      {error && <p className="alert alert-error">{error}</p>}
+      <p className="card-foot">
+        No account yet? <Link to="/register">Create one</Link>
+      </p>
+    </Page>
   );
 }

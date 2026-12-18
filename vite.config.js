@@ -3,7 +3,7 @@ import react from "@vitejs/plugin-react";
 
 // Content-Security-Policy for the built app: only scripts, styles, and API calls from our own
 // origin. If an attacker manages to inject markup, the browser still refuses to run inline or
-// third-party scripts, which protects the in-memory private keys (see user-keys-writeup.md).
+// third-party scripts, which protects the in-memory private keys (see docs/user-keys.md).
 // The dev server can't use it, because Vite's hot reload injects an inline script.
 const CSP = [
   "default-src 'self'",

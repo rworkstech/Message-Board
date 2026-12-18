@@ -2,6 +2,13 @@ import { useState } from "react";
 import { Link } from "react-router-dom";
 import { MIN_PASSPHRASE_LENGTH, encryptMessage } from "../crypto.js";
 import { saveMessage } from "../api.js";
+import Page from "../components/Page.jsx";
+
+const STEPS = [
+  "Your browser turns the passphrase into an AES-256 key with PBKDF2-SHA256 (600,000 rounds) and a fresh random salt.",
+  "The message is encrypted with AES-256-GCM and a random IV. Any change to the result makes decryption fail.",
+  "Copy the result, or save it to the board and share its index.",
+];
 
 export default function EncryptPage() {
   const [passphrase, setPassphrase] = useState("");
@@ -54,8 +61,13 @@ export default function EncryptPage() {
   }
 
   return (
-    <section>
-      <h2>Encrypt a message</h2>
+    <Page
+      eyebrow="Passphrase messages"
+      title="Encrypt a message"
+      intro="Lock a message with a passphrase. Anyone you give the passphrase to can read it, and no account is needed."
+      steps={STEPS}
+      note="Send the passphrase over a different channel than the index, for example the index by email and the passphrase by text. The server never sees the passphrase or your text."
+    >
       <form onSubmit={handleSubmit}>
         <label>
           Passphrase
@@ -79,20 +91,21 @@ export default function EncryptPage() {
         </button>
       </form>
 
-      {error && <p className="error">{error}</p>}
+      {error && <p className="alert alert-error">{error}</p>}
 
       {output && (
         <div className="result">
           <h3>Encrypted message</h3>
           <textarea rows={10} readOnly value={output} onFocus={(e) => e.target.select()} />
-          <button type="button" onClick={handleCopy}>
+          <button type="button" className="secondary" onClick={handleCopy}>
             {copied ? "Copied!" : "Copy"}
           </button>
 
+          <hr className="divider" />
           <h3>Save to the message board</h3>
           {savedIndex ? (
-            <p className="success">
-              Saved with index <code>{savedIndex}</code>.{" "}
+            <p className="alert alert-success">
+              ✓ Saved with index <code>{savedIndex}</code>.{" "}
               <Link to={`/lookup/${encodeURIComponent(savedIndex)}`}>Look it up</Link>
             </p>
           ) : (
@@ -122,6 +135,6 @@ export default function EncryptPage() {
           )}
         </div>
       )}
-    </section>
+    </Page>
   );
 }

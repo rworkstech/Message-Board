@@ -1,4 +1,4 @@
-// Holds the logged-in user's private keys in memory only (see user-keys-writeup.md).
+// Holds the logged-in user's private keys in memory only (see docs/user-keys.md).
 //
 // The keys are non-extractable CryptoKeys: page scripts can use them but can't read their bytes.
 // They are never written to localStorage, sessionStorage, or IndexedDB, so they are gone when

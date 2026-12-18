@@ -1,4 +1,4 @@
-"""The exact bytes the browser signs. See user-keys-writeup.md.
+"""The exact bytes the browser signs. See docs/user-keys.md.
 
 The key checks and signature verification live on the key types in domain.py
 (EncryptionPublicKey, SigningPublicKey).

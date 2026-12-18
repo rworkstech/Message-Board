@@ -4,7 +4,7 @@ The server only stores and returns cipher text. It never sees the passphrase or 
 plaintext, and it has no way to decrypt anything.
 
 Users log in with key pairs made in the browser. The server stores only the public keys
-and never sees a private key (see user-keys-writeup.md).
+and never sees a private key (see docs/user-keys.md).
 """
 
 import os
@@ -57,7 +57,7 @@ from .store import DirectMessageStore, MessageStore, UserStore
 
 load_dotenv(FsPath(__file__).resolve().parents[2] / ".env")
 
-# ---- Login and session settings (see user-keys-writeup.md) ----
+# ---- Login and session settings (see docs/user-keys.md) ----
 CHALLENGE_TTL_SECONDS = 60
 MAX_OPEN_CHALLENGES = 5  # per user, so one name can't be used to fill the table
 SESSION_COOKIE = "session"

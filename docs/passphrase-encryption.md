@@ -1,3 +1,5 @@
+# Passphrase encryption
+
 ## Why I chose my crypto
 
 - **Front end, React:** I worked with React more recently so I am the most familiar with it now.

@@ -2,6 +2,13 @@ import { useEffect, useState } from "react";
 import { useNavigate, useParams } from "react-router-dom";
 import { decryptMessage } from "../crypto.js";
 import { fetchMessage } from "../api.js";
+import Page from "../components/Page.jsx";
+
+const STEPS = [
+  "Enter the index the sender shared with you.",
+  "The server sends back only the cipher text. It has nothing else to give.",
+  "Enter the passphrase to decrypt the message here in your browser.",
+];
 
 export default function LookupPage() {
   const { index: indexFromUrl = "" } = useParams();
@@ -60,8 +67,13 @@ export default function LookupPage() {
   }
 
   return (
-    <section>
-      <h2>Look up a message</h2>
+    <Page
+      eyebrow="Passphrase messages"
+      title="Look up a message"
+      intro="Download a saved message by its index, then unlock it with its passphrase."
+      steps={STEPS}
+      note="Anyone who knows an index can download that cipher text, but it's unreadable without the passphrase. That's why random indexes and long passphrases matter."
+    >
       <form onSubmit={handleLookup}>
         <label>
           Index
@@ -79,7 +91,7 @@ export default function LookupPage() {
         </button>
       </form>
 
-      {lookupError && <p className="error">{lookupError}</p>}
+      {lookupError && <p className="alert alert-error">{lookupError}</p>}
 
       {encrypted && (
         <div className="result">
@@ -101,7 +113,7 @@ export default function LookupPage() {
             </button>
           </form>
 
-          {decryptError && <p className="error">{decryptError}</p>}
+          {decryptError && <p className="alert alert-error">{decryptError}</p>}
 
           {plaintext !== null && (
             <>
@@ -111,6 +123,6 @@ export default function LookupPage() {
           )}
         </div>
       )}
-    </section>
+    </Page>
   );
 }

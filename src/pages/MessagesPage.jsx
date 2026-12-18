@@ -1,8 +1,15 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { Link, useNavigate } from "react-router-dom";
+import { Link } from "react-router-dom";
 import { fetchMyMessage, fetchMyMessages, fetchUserKeys } from "../api.js";
 import { decryptDirectMessage, importUserKeys, publishedKeysMatchSession } from "../messaging.js";
 import { LoginRequired, useAuthErrorHandler, useSession } from "../session.jsx";
+import Page from "../components/Page.jsx";
+
+const STEPS = [
+  "The list shows who sent each message and when. The server records both.",
+  "When you click Open, your browser first checks the sender's signature. If it doesn't match, the message isn't decrypted.",
+  "Your private key unwraps the message's one-time AES key, and the message is decrypted here.",
+];
 
 function formatTime(iso) {
   const date = new Date(iso);
@@ -10,8 +17,7 @@ function formatTime(iso) {
 }
 
 export default function MessagesPage() {
-  const { session, logout } = useSession();
-  const navigate = useNavigate();
+  const { session } = useSession();
   const handleAuthError = useAuthErrorHandler();
 
   const [messages, setMessages] = useState(null);
@@ -85,11 +91,6 @@ export default function MessagesPage() {
     }
   }
 
-  async function handleLogout() {
-    await logout();
-    navigate("/login");
-  }
-
   // Every id is signed by its sender, so the same id twice means the server is repeating a
   // message.
   const seen = new Set();
@@ -97,16 +98,21 @@ export default function MessagesPage() {
   for (const m of messages ?? []) (seen.has(m.id) ? repeated : seen).add(m.id);
 
   return (
-    <section>
+    <Page
+      eyebrow="Direct messages"
+      title="Inbox"
+      intro="Messages sent to you. Only your browser can decrypt them."
+      steps={STEPS}
+      note="Share your key fingerprint with the people who message you, so they can confirm they have your real key."
+    >
       <div className="section-head">
-        <h2>My messages</h2>
-        <button type="button" className="secondary small" onClick={handleLogout}>
-          Log out
-        </button>
+        <p className="lead">
+          Logged in as <strong>{session.username}</strong>
+        </p>
+        <Link to="/send" className="btn btn-primary small">
+          New message
+        </Link>
       </div>
-      <p className="lead">
-        Logged in as <strong>{session.username}</strong> · <Link to="/send">Send a message</Link>
-      </p>
 
       {ownKeys?.matches === true && (
         <div className="keybox">
@@ -194,6 +200,6 @@ export default function MessagesPage() {
           </div>
         </article>
       )}
-    </section>
+    </Page>
   );
 }
